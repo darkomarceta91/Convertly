@@ -1,0 +1,6 @@
+{
+  "name": "CONVERTLY",
+  "description": "Your files. Any format. Fast, private, browser-based universal file conversion tools for images, PDFs, and archives.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

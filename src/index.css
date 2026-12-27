@@ -1,0 +1,323 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Warm off-white canvas & refined Swiss neutral scale */
+  --color-canvas: #FAF9F7;
+  --color-sidebar: #F3F2EF;
+  --color-surface: #FFFFFF;
+  --color-surface-subtle: #F6F5F2;
+  --color-hairline: rgba(17, 17, 19, 0.075);
+  --color-hairline-strong: rgba(17, 17, 19, 0.13);
+
+  /* Editorial charcoal typography */
+  --color-ink: #111113;
+  --color-ink-secondary: #5B5B63;
+  --color-ink-tertiary: #888891;
+
+  /* Distinctive electric-blue accent */
+  --color-accent: #0057FF;
+  --color-accent-hover: #0046D5;
+  --color-accent-soft: #EEF4FF;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    scroll-padding-top: 76px;
+    scroll-padding-bottom: 52px;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="radio"]:not([aria-disabled="true"]),
+  [role="switch"]:not(:disabled),
+  select:not(:disabled),
+  a {
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  :focus-visible {
+    outline: 2px solid rgba(0, 87, 255, 0.55);
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+/* Tactile press feedback for buttons */
+.press-scale {
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    box-shadow 180ms ease;
+}
+
+.press-scale:active:not(:disabled) {
+  transform: scale(0.978);
+}
+
+/* Safe-area utility for modern Android & iOS edge-to-edge screens */
+.pb-safe-bar {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+/* Restrained Swiss hairline shadows */
+.shadow-surface {
+  box-shadow: 0 1px 2px rgba(17, 17, 19, 0.03), 0 0 0 1px rgba(17, 17, 19, 0.068);
+}
+
+.shadow-surface-hover {
+  box-shadow: 0 8px 24px rgba(17, 17, 19, 0.055), 0 1px 3px rgba(17, 17, 19, 0.03), 0 0 0 1px rgba(17, 17, 19, 0.095);
+}
+
+.shadow-control {
+  box-shadow: 0 1px 2px rgba(17, 17, 19, 0.06), 0 0.5px 1px rgba(17, 17, 19, 0.04);
+}
+
+/* Subtle transparency checkerboard for PNG / WEBP / ICO image previews */
+.transparency-grid {
+  background-color: #ffffff;
+  background-image:
+    linear-gradient(45deg, #f0efec 25%, transparent 25%),
+    linear-gradient(-45deg, #f0efec 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #f0efec 75%),
+    linear-gradient(-45deg, transparent 75%, #f0efec 75%);
+  background-size: 14px 14px;
+  background-position: 0 0, 0 7px, 7px -7px, -7px 0;
+}
+
+/* Refined minimalist range slider with electric-blue fill track */
+input[type="range"].convertly-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    #0057ff 0%,
+    #0057ff var(--range-progress, 50%),
+    #e5e4e0 var(--range-progress, 50%),
+    #e5e4e0 100%
+  );
+  outline: none;
+  transition: opacity 150ms ease;
+}
+
+input[type="range"].convertly-slider:disabled {
+  background: #eae9e5;
+}
+
+input[type="range"].convertly-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 17px;
+  height: 17px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 0.5px solid rgba(17, 17, 19, 0.14);
+  box-shadow: 0 1px 4px rgba(17, 17, 19, 0.16), 0 0.5px 1px rgba(17, 17, 19, 0.08);
+  cursor: pointer;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 150ms ease;
+}
+
+input[type="range"].convertly-slider:not(:disabled)::-webkit-slider-thumb:hover {
+  transform: scale(1.09);
+  box-shadow: 0 2px 6px rgba(17, 17, 19, 0.16), 0 0 0 4px rgba(0, 87, 255, 0.12);
+}
+
+input[type="range"].convertly-slider:not(:disabled)::-webkit-slider-thumb:active {
+  transform: scale(1.02);
+  box-shadow: 0 1px 3px rgba(17, 17, 19, 0.18), 0 0 0 6px rgba(0, 87, 255, 0.16);
+}
+
+input[type="range"].convertly-slider::-moz-range-thumb {
+  width: 17px;
+  height: 17px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 0.5px solid rgba(17, 17, 19, 0.14);
+  box-shadow: 0 1px 4px rgba(17, 17, 19, 0.16);
+  cursor: pointer;
+}
+
+/* Signature animations */
+@keyframes fadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes progressSheen {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes dashedBorderMarch {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+@keyframes recognitionCheckDraw {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes recognitionHoldDrain {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes downloadBtnGlow {
+  0% {
+    box-shadow: 0 0 0 0 rgba(22, 163, 74, 0.5), 0 1px 3px rgba(17, 17, 19, 0.12);
+    transform: scale(1);
+  }
+  30% {
+    box-shadow: 0 0 0 7px rgba(22, 163, 74, 0.2), 0 6px 20px rgba(22, 163, 74, 0.26);
+    transform: scale(1.028);
+  }
+  55% {
+    box-shadow: 0 0 0 11px rgba(22, 163, 74, 0), 0 2px 6px rgba(17, 17, 19, 0.08);
+    transform: scale(1);
+  }
+  75% {
+    box-shadow: 0 0 0 5px rgba(22, 163, 74, 0.22), 0 4px 16px rgba(22, 163, 74, 0.22);
+    transform: scale(1.018);
+  }
+  100% {
+    box-shadow: 0 0 0 10px rgba(22, 163, 74, 0), 0 1px 3px rgba(17, 17, 19, 0.12);
+    transform: scale(1);
+  }
+}
+
+@keyframes downloadCardPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(22, 163, 74, 0.24);
+  }
+  45% {
+    box-shadow: 0 0 0 4px rgba(22, 163, 74, 0.14), 0 10px 28px rgba(22, 163, 74, 0.08);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(22, 163, 74, 0);
+  }
+}
+
+.progress-bar-active {
+  background: linear-gradient(90deg, #0057ff 0%, #4d8dff 50%, #0057ff 100%);
+  background-size: 200% 100%;
+  animation: progressSheen 1.5s linear infinite;
+}
+
+.animate-fade-in {
+  animation: fadeSlideUp 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.dropzone-dash-march {
+  animation: dashedBorderMarch 0.9s linear infinite;
+}
+
+.recognition-check-draw {
+  stroke-dasharray: 24;
+  stroke-dashoffset: 24;
+  animation: recognitionCheckDraw 280ms cubic-bezier(0.22, 1, 0.36, 1) 200ms forwards;
+}
+
+.status-check-draw {
+  stroke-dasharray: 24;
+  stroke-dashoffset: 24;
+  animation: recognitionCheckDraw 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.recognition-hold-bar {
+  transform-origin: left center;
+  animation: recognitionHoldDrain 1250ms linear forwards;
+}
+
+.download-btn-highlight {
+  animation: downloadBtnGlow 1.65s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.download-card-highlight {
+  animation: downloadCardPulse 1.65s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-in,
+  .progress-bar-active,
+  .dropzone-dash-march,
+  .recognition-check-draw,
+  .status-check-draw,
+  .recognition-hold-bar,
+  .download-btn-highlight,
+  .download-card-highlight {
+    animation: none !important;
+  }
+  .recognition-check-draw,
+  .status-check-draw {
+    stroke-dashoffset: 0 !important;
+  }
+  .download-btn-highlight {
+    box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.38) !important;
+  }
+  .download-card-highlight {
+    box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.28) !important;
+  }
+  * {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Ultra-subtle Swiss scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(17, 17, 19, 0.14);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(17, 17, 19, 0.26);
+}

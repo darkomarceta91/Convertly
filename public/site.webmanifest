@@ -1,0 +1,17 @@
+{
+  "name": "CONVERTLY — Your files. Any format.",
+  "short_name": "CONVERTLY",
+  "description": "Fast, private, browser-based file conversion for images, PDFs, and ZIP archives. Files stay on your device.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF9F7",
+  "theme_color": "#111113",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

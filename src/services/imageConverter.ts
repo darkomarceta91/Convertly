@@ -1,0 +1,482 @@
+import UTIF from 'utif';
+import imageCompression from 'browser-image-compression';
+import {
+  ConversionResultArtifact,
+  ImageConversionOptions,
+  ImageOutputFormat,
+} from '../types/conversion';
+import { buildOutputFilename, createId, isTiffFile } from '../utils/fileUtils';
+import {
+  encodeBmpFromRgba,
+  encodeGifFromRgba,
+  encodeIcoFromPngBytes,
+  encodeImageToPdfBytes,
+  encodeTiffFromRgba,
+  probeBrowserCanvasEncoder,
+} from '../utils/imageEncoders';
+
+export interface DecodedImageSource {
+  canvas: HTMLCanvasElement;
+  width: number;
+  height: number;
+  hasTransparency: boolean;
+  frameCount: number;
+  note?: string;
+}
+
+export interface ImageFormatMeta {
+  id: ImageOutputFormat;
+  label: string;
+  extension: string;
+  mimeType: string;
+  supportsQuality: boolean;
+  supportsTransparency: boolean;
+  note: string;
+}
+
+export const IMAGE_OUTPUT_FORMATS: ImageFormatMeta[] = [
+  { id: 'png', label: 'PNG', extension: 'png', mimeType: 'image/png', supportsQuality: false, supportsTransparency: true, note: 'Lossless with full transparency.' },
+  { id: 'jpeg', label: 'JPG', extension: 'jpg', mimeType: 'image/jpeg', supportsQuality: true, supportsTransparency: false, note: 'Compact photo format. No alpha.' },
+  { id: 'webp', label: 'WEBP', extension: 'webp', mimeType: 'image/webp', supportsQuality: true, supportsTransparency: true, note: 'Modern web format with alpha.' },
+  { id: 'avif', label: 'AVIF', extension: 'avif', mimeType: 'image/avif', supportsQuality: true, supportsTransparency: true, note: 'Next-gen compression (browser encoder).' },
+  { id: 'bmp', label: 'BMP', extension: 'bmp', mimeType: 'image/bmp', supportsQuality: false, supportsTransparency: false, note: 'Uncompressed 24-bit bitmap.' },
+  { id: 'tiff', label: 'TIFF', extension: 'tiff', mimeType: 'image/tiff', supportsQuality: false, supportsTransparency: true, note: 'Lossless archival raster format.' },
+  { id: 'pdf', label: 'PDF', extension: 'pdf', mimeType: 'application/pdf', supportsQuality: false, supportsTransparency: true, note: 'Single-page document matching image size.' },
+  { id: 'ico', label: 'ICO', extension: 'ico', mimeType: 'image/x-icon', supportsQuality: false, supportsTransparency: true, note: 'App/favicon container (up to 256×256).' },
+  { id: 'gif', label: 'GIF', extension: 'gif', mimeType: 'image/gif', supportsQuality: false, supportsTransparency: true, note: 'Static GIF89a with 256-color palette.' },
+];
+
+export function getImageFormatMeta(format: ImageOutputFormat): ImageFormatMeta {
+  return IMAGE_OUTPUT_FORMATS.find((f) => f.id === format) || IMAGE_OUTPUT_FORMATS[0];
+}
+
+function checkCanvasTransparency(ctx: CanvasRenderingContext2D, width: number, height: number): boolean {
+  const stepX = Math.max(1, Math.floor(width / 128));
+  const stepY = Math.max(1, Math.floor(height / 128));
+  try {
+    const data = ctx.getImageData(0, 0, width, height).data;
+    for (let y = 0; y < height; y += stepY) {
+      for (let x = 0; x < width; x += stepX) {
+        if (data[(y * width + x) * 4 + 3] < 250) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+async function decodeTiffToCanvas(file: File): Promise<DecodedImageSource> {
+  const buffer = await file.arrayBuffer();
+  const ifds = UTIF.decode(buffer);
+  if (!ifds || ifds.length === 0) {
+    throw new Error('Could not decode TIFF image. The file may be corrupted or use unsupported compression.');
+  }
+  const firstIfd = ifds[0];
+  UTIF.decodeImage(buffer, firstIfd);
+  const rgba = UTIF.toRGBA8(firstIfd);
+  const width = firstIfd.width;
+  const height = firstIfd.height;
+
+  if (!width || !height || !rgba || rgba.length === 0) {
+    throw new Error('Decoded TIFF image contains invalid dimensions or empty pixel data.');
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Unable to create canvas rendering context.');
+
+  const copyBuffer = new ArrayBuffer(rgba.byteLength);
+  const clamped = new Uint8ClampedArray(copyBuffer);
+  clamped.set(rgba);
+  ctx.putImageData(new ImageData(clamped, width, height), 0, 0);
+
+  const hasTransparency = checkCanvasTransparency(ctx, width, height);
+  const frameCount = ifds.length;
+  const note =
+    frameCount > 1
+      ? `This TIFF contains ${frameCount} pages/frames. Only the first page is converted in the browser.`
+      : undefined;
+
+  return { canvas, width, height, hasTransparency, frameCount, note };
+}
+
+function loadImageElement(file: File): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(
+        new Error(
+          `Unable to decode "${file.name}". Please ensure it is a valid image supported by your browser.`
+        )
+      );
+    };
+    img.src = url;
+  });
+}
+
+async function hasTiffMagicBytes(file: File): Promise<boolean> {
+  try {
+    const header = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+    return (
+      header.length >= 4 &&
+      ((header[0] === 0x49 && header[1] === 0x49 && header[2] === 0x2a && header[3] === 0x00) ||
+        (header[0] === 0x4d && header[1] === 0x4d && header[2] === 0x00 && header[3] === 0x2a))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function decodeImageFile(file: File): Promise<DecodedImageSource> {
+  if (isTiffFile(file) || (await hasTiffMagicBytes(file))) {
+    return decodeTiffToCanvas(file);
+  }
+
+  const img = await loadImageElement(file);
+  const width = img.naturalWidth || img.width;
+  const height = img.naturalHeight || img.height;
+
+  if (!width || !height) {
+    throw new Error(`"${file.name}" has zero width or height and cannot be processed.`);
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Unable to initialize image canvas.');
+
+  ctx.clearRect(0, 0, width, height);
+  ctx.drawImage(img, 0, 0, width, height);
+  const hasTransparency = checkCanvasTransparency(ctx, width, height);
+
+  return {
+    canvas,
+    width,
+    height,
+    hasTransparency,
+    frameCount: 1,
+  };
+}
+
+export async function createImagePreviewUrl(file: File): Promise<{
+  url: string;
+  width: number;
+  height: number;
+  hasTransparency: boolean;
+  note?: string;
+}> {
+  if (isTiffFile(file) || (await hasTiffMagicBytes(file))) {
+    const decoded = await decodeTiffToCanvas(file);
+    const maxDim = 960;
+    const scale = Math.min(1, maxDim / Math.max(decoded.width, decoded.height));
+    const tw = Math.max(1, Math.round(decoded.width * scale));
+    const th = Math.max(1, Math.round(decoded.height * scale));
+    const thumbCanvas = document.createElement('canvas');
+    thumbCanvas.width = tw;
+    thumbCanvas.height = th;
+    try {
+      thumbCanvas.getContext('2d')?.drawImage(decoded.canvas, 0, 0, tw, th);
+      const blob = await canvasToBlob(thumbCanvas, 'image/png', 0.9);
+      return {
+        url: URL.createObjectURL(blob),
+        width: decoded.width,
+        height: decoded.height,
+        hasTransparency: decoded.hasTransparency,
+        note: decoded.note,
+      };
+    } finally {
+      thumbCanvas.width = 0;
+      thumbCanvas.height = 0;
+      decoded.canvas.width = 0;
+      decoded.canvas.height = 0;
+    }
+  }
+
+  const img = await loadImageElement(file);
+  const width = img.naturalWidth || img.width;
+  const height = img.naturalHeight || img.height;
+  const url = URL.createObjectURL(file);
+
+  let hasTransparency = false;
+  if (
+    ['image/png', 'image/webp', 'image/gif', 'image/avif', 'image/x-icon'].includes(file.type) ||
+    /\.(png|webp|gif|avif|ico)$/i.test(file.name)
+  ) {
+    const probeCanvas = document.createElement('canvas');
+    const scale = Math.min(1, 256 / Math.max(width, height));
+    probeCanvas.width = Math.max(1, Math.round(width * scale));
+    probeCanvas.height = Math.max(1, Math.round(height * scale));
+    try {
+      const pCtx = probeCanvas.getContext('2d');
+      if (pCtx) {
+        pCtx.drawImage(img, 0, 0, probeCanvas.width, probeCanvas.height);
+        hasTransparency = checkCanvasTransparency(pCtx, probeCanvas.width, probeCanvas.height);
+      }
+    } finally {
+      probeCanvas.width = 0;
+      probeCanvas.height = 0;
+    }
+  }
+
+  return { url, width, height, hasTransparency };
+}
+
+function canvasToBlob(canvas: HTMLCanvasElement, mimeType: string, quality?: number): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) {
+          reject(new Error(`Browser failed to encode output as ${mimeType}.`));
+          return;
+        }
+        resolve(blob);
+      },
+      mimeType,
+      quality
+    );
+  });
+}
+
+function computeTargetDimensions(
+  srcWidth: number,
+  srcHeight: number,
+  options: ImageConversionOptions
+): { width: number; height: number } {
+  if (options.resizeMode === 'percentage' && options.percentage) {
+    const scale = Math.max(0.05, Math.min(3, options.percentage / 100));
+    return {
+      width: Math.max(1, Math.round(srcWidth * scale)),
+      height: Math.max(1, Math.round(srcHeight * scale)),
+    };
+  }
+
+  if (options.resizeMode === 'dimensions' || options.resizeMode === 'preset') {
+    const reqW = options.width && options.width > 0 ? Math.round(options.width) : undefined;
+    const reqH = options.height && options.height > 0 ? Math.round(options.height) : undefined;
+
+    if (!reqW && !reqH) return { width: srcWidth, height: srcHeight };
+
+    if (options.maintainAspectRatio) {
+      const ratio = srcWidth / srcHeight;
+      if (reqW && reqH) {
+        const scale = Math.min(reqW / srcWidth, reqH / srcHeight);
+        return {
+          width: Math.max(1, Math.round(srcWidth * scale)),
+          height: Math.max(1, Math.round(srcHeight * scale)),
+        };
+      }
+      if (reqW) {
+        return { width: reqW, height: Math.max(1, Math.round(reqW / ratio)) };
+      }
+      if (reqH) {
+        return { width: Math.max(1, Math.round(reqH * ratio)), height: reqH };
+      }
+    }
+
+    return {
+      width: reqW || srcWidth,
+      height: reqH || srcHeight,
+    };
+  }
+
+  return { width: srcWidth, height: srcHeight };
+}
+
+function toBlobFromUint8Array(bytes: Uint8Array, mimeType: string): Blob {
+  const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  return new Blob([buf], { type: mimeType });
+}
+
+export async function convertImageFile(
+  file: File,
+  options: ImageConversionOptions,
+  onProgress?: (percent: number) => void
+): Promise<{ artifact: ConversionResultArtifact; note?: string; hadTransparency: boolean }> {
+  onProgress?.(10);
+  const decoded = await decodeImageFile(file);
+  onProgress?.(35);
+
+  const notes: string[] = [];
+  if (decoded.note) notes.push(decoded.note);
+
+  const meta = getImageFormatMeta(options.outputFormat);
+  let targetDims = computeTargetDimensions(decoded.width, decoded.height, options);
+
+  // ICO specification caps individual entries at 256x256 pixels
+  if (options.outputFormat === 'ico') {
+    const icoMax = options.icoSize || 256;
+    const scale = Math.min(1, icoMax / Math.max(targetDims.width, targetDims.height));
+    targetDims = {
+      width: Math.max(1, Math.round(targetDims.width * scale)),
+      height: Math.max(1, Math.round(targetDims.height * scale)),
+    };
+    if (decoded.width > icoMax || decoded.height > icoMax) {
+      notes.push(`Scaled to ${targetDims.width}×${targetDims.height} to fit the ICO specification (max ${icoMax}px).`);
+    }
+  }
+
+  // Draw resized source onto clean target canvas
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = targetDims.width;
+  outCanvas.height = targetDims.height;
+
+  let resultBlob: Blob;
+  try {
+    const ctx = outCanvas.getContext('2d');
+    if (!ctx) throw new Error('Could not create output canvas context.');
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    const needsWhiteBg = options.outputFormat === 'jpeg' || options.outputFormat === 'bmp';
+    if (needsWhiteBg) {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, targetDims.width, targetDims.height);
+      if (decoded.hasTransparency) {
+        notes.push(
+          `${meta.label} does not support transparency; transparent areas were composited onto white.`
+        );
+      }
+    } else {
+      ctx.clearRect(0, 0, targetDims.width, targetDims.height);
+    }
+
+    ctx.drawImage(decoded.canvas, 0, 0, targetDims.width, targetDims.height);
+    onProgress?.(60);
+
+    const qualityDecimal = Math.max(0.1, Math.min(1, options.quality / 100));
+
+    if (options.outputFormat === 'avif') {
+      const supported = await probeBrowserCanvasEncoder('image/avif');
+      if (!supported) {
+        throw new Error(
+          'Your current browser does not support native AVIF encoding. Try WEBP or JPG for smaller files, or open CONVERTLY in a recent Chromium-based browser.'
+        );
+      }
+      const encoded = await canvasToBlob(outCanvas, 'image/avif', qualityDecimal);
+      if (encoded.type !== 'image/avif') {
+        throw new Error('Browser did not return a valid AVIF stream.');
+      }
+      resultBlob = encoded;
+    } else if (options.outputFormat === 'bmp') {
+      const rgba = ctx.getImageData(0, 0, targetDims.width, targetDims.height).data;
+      const bmpBytes = encodeBmpFromRgba(rgba, targetDims.width, targetDims.height);
+      resultBlob = toBlobFromUint8Array(bmpBytes, 'image/bmp');
+    } else if (options.outputFormat === 'tiff') {
+      const rgba = ctx.getImageData(0, 0, targetDims.width, targetDims.height).data;
+      const tiffBytes = encodeTiffFromRgba(rgba, targetDims.width, targetDims.height);
+      resultBlob = toBlobFromUint8Array(tiffBytes, 'image/tiff');
+    } else if (options.outputFormat === 'ico') {
+      const pngBlob = await canvasToBlob(outCanvas, 'image/png');
+      const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
+      const icoBytes = encodeIcoFromPngBytes(pngBytes, targetDims.width, targetDims.height);
+      resultBlob = toBlobFromUint8Array(icoBytes, 'image/x-icon');
+    } else if (options.outputFormat === 'gif') {
+      const rgba = ctx.getImageData(0, 0, targetDims.width, targetDims.height).data;
+      const gifBytes = encodeGifFromRgba(
+        rgba,
+        targetDims.width,
+        targetDims.height,
+        decoded.hasTransparency
+      );
+      resultBlob = toBlobFromUint8Array(gifBytes, 'image/gif');
+      notes.push('GIF uses a 256-color palette, which may subtly reduce photographic gradients.');
+    } else if (options.outputFormat === 'pdf') {
+      const useJpeg = !decoded.hasTransparency && file.type === 'image/jpeg';
+      const embedMime = useJpeg ? 'image/jpeg' : 'image/png';
+      const embedBlob = await canvasToBlob(outCanvas, embedMime, useJpeg ? qualityDecimal : undefined);
+      const embedBytes = new Uint8Array(await embedBlob.arrayBuffer());
+      const pdfBytes = await encodeImageToPdfBytes(embedBytes, embedMime);
+      resultBlob = toBlobFromUint8Array(pdfBytes, 'application/pdf');
+    } else {
+      // Native PNG, JPEG, WEBP — verify browser didn't silently fall back to another MIME (e.g. PNG)
+      const encoded = await canvasToBlob(
+        outCanvas,
+        meta.mimeType,
+        meta.supportsQuality ? qualityDecimal : undefined
+      );
+      if (encoded.type && encoded.type !== meta.mimeType) {
+        throw new Error(
+          `Your browser does not natively encode ${meta.label} images. Choose another output format.`
+        );
+      }
+      resultBlob = encoded;
+    }
+  } finally {
+    outCanvas.width = 0;
+    outCanvas.height = 0;
+    decoded.canvas.width = 0;
+    decoded.canvas.height = 0;
+  }
+
+  const qualityDecimal = Math.max(0.1, Math.min(1, options.quality / 100));
+
+  // Optional target file size optimization via browser-image-compression for lossy/raster outputs
+  const supportsWorkerCompress = ['jpeg', 'webp', 'png'].includes(options.outputFormat);
+  if (
+    supportsWorkerCompress &&
+    options.targetSizeMB &&
+    options.targetSizeMB > 0 &&
+    resultBlob.size > options.targetSizeMB * 1024 * 1024
+  ) {
+    onProgress?.(78);
+    try {
+      const tempFile = new File(
+        [resultBlob],
+        buildOutputFilename(file.name, meta.extension),
+        { type: meta.mimeType }
+      );
+      const compressed = await imageCompression(tempFile, {
+        maxSizeMB: options.targetSizeMB,
+        fileType: meta.mimeType,
+        initialQuality: qualityDecimal,
+        useWebWorker: true,
+        preserveExif: false,
+      });
+      if (compressed && compressed.size < resultBlob.size) {
+        resultBlob = compressed;
+      }
+      if (resultBlob.size > options.targetSizeMB * 1024 * 1024) {
+        notes.push(
+          `Closest achievable size was ${(resultBlob.size / (1024 * 1024)).toFixed(2)} MB.`
+        );
+      }
+    } catch {
+      notes.push('Target size pass skipped because the browser worker could not compress further.');
+    }
+  }
+
+  onProgress?.(95);
+
+  const filename = buildOutputFilename(file.name, meta.extension);
+  const artifact: ConversionResultArtifact = {
+    id: createId('img'),
+    filename,
+    blob: resultBlob,
+    url: URL.createObjectURL(resultBlob),
+    size: resultBlob.size,
+    mimeType: resultBlob.type || meta.mimeType,
+    format: meta.label,
+    width: targetDims.width,
+    height: targetDims.height,
+  };
+
+  onProgress?.(100);
+  return {
+    artifact,
+    note: notes.length > 0 ? notes.join(' ') : undefined,
+    hadTransparency: decoded.hasTransparency,
+  };
+}

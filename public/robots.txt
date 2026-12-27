@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+Disallow: /history
+Disallow: /settings
+Disallow: /documents
+Disallow: /audio
+Disallow: /video
+
+Sitemap: https://ais-pre-aoxqadqell7fo4ykn5r6hn-477701367038.europe-west2.run.app/sitemap.xml
