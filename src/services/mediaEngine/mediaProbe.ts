@@ -35,21 +35,28 @@ export async function probeAudioNative(file: File): Promise<NativeAudioMetadata>
   let playable = false;
 
   try {
-    durationSec = await new Promise<number | undefined>((resolve) => {
-      const audio = document.createElement('audio');
-      audio.preload = 'metadata';
-      const timer = window.setTimeout(() => resolve(undefined), 3500);
-      audio.onloadedmetadata = () => {
-        window.clearTimeout(timer);
-        playable = true;
-        resolve(Number.isFinite(audio.duration) ? audio.duration : undefined);
-      };
-      audio.onerror = () => {
-        window.clearTimeout(timer);
-        resolve(undefined);
-      };
-      audio.src = url;
-    });
+    const audio = document.createElement('audio');
+    audio.preload = 'metadata';
+    try {
+      durationSec = await new Promise<number | undefined>((resolve) => {
+        const timer = window.setTimeout(() => resolve(undefined), 3500);
+        audio.onloadedmetadata = () => {
+          window.clearTimeout(timer);
+          playable = true;
+          resolve(Number.isFinite(audio.duration) ? audio.duration : undefined);
+        };
+        audio.onerror = () => {
+          window.clearTimeout(timer);
+          resolve(undefined);
+        };
+        audio.src = url;
+      });
+    } finally {
+      audio.onloadedmetadata = null;
+      audio.onerror = null;
+      audio.removeAttribute('src');
+      audio.load();
+    }
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -92,26 +99,33 @@ export async function probeAudioNative(file: File): Promise<NativeAudioMetadata>
 export async function probeVideoNative(file: File): Promise<NativeVideoMetadata> {
   const url = URL.createObjectURL(file);
   try {
-    return await new Promise<NativeVideoMetadata>((resolve) => {
-      const video = document.createElement('video');
-      video.preload = 'metadata';
-      video.muted = true;
-      const timer = window.setTimeout(() => resolve({ playable: false }), 4000);
-      video.onloadedmetadata = () => {
-        window.clearTimeout(timer);
-        resolve({
-          durationSec: Number.isFinite(video.duration) ? video.duration : undefined,
-          width: video.videoWidth > 0 ? video.videoWidth : undefined,
-          height: video.videoHeight > 0 ? video.videoHeight : undefined,
-          playable: video.videoWidth > 0 || Number.isFinite(video.duration),
-        });
-      };
-      video.onerror = () => {
-        window.clearTimeout(timer);
-        resolve({ playable: false });
-      };
-      video.src = url;
-    });
+    const video = document.createElement('video');
+    video.preload = 'metadata';
+    video.muted = true;
+    try {
+      return await new Promise<NativeVideoMetadata>((resolve) => {
+        const timer = window.setTimeout(() => resolve({ playable: false }), 4000);
+        video.onloadedmetadata = () => {
+          window.clearTimeout(timer);
+          resolve({
+            durationSec: Number.isFinite(video.duration) ? video.duration : undefined,
+            width: video.videoWidth > 0 ? video.videoWidth : undefined,
+            height: video.videoHeight > 0 ? video.videoHeight : undefined,
+            playable: video.videoWidth > 0 || Number.isFinite(video.duration),
+          });
+        };
+        video.onerror = () => {
+          window.clearTimeout(timer);
+          resolve({ playable: false });
+        };
+        video.src = url;
+      });
+    } finally {
+      video.onloadedmetadata = null;
+      video.onerror = null;
+      video.removeAttribute('src');
+      video.load();
+    }
   } finally {
     URL.revokeObjectURL(url);
   }

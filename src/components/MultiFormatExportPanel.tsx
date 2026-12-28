@@ -76,7 +76,7 @@ export const MultiFormatExportPanel: React.FC<MultiFormatExportPanelProps> = ({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-[12px] text-[#5B5B63]">
-          Select every format you want from this image in a single run.
+          Select every supported format to export from this image. Formats run sequentially to keep browser memory stable.
         </p>
         <div className="flex items-center gap-2">
           <button
@@ -131,14 +131,28 @@ export const MultiFormatExportPanel: React.FC<MultiFormatExportPanelProps> = ({
                   >
                     {selected && !unavailable && <Check size={12} strokeWidth={3} />}
                   </span>
-                  <span className="font-mono text-[12.5px] font-semibold text-[#111113] w-[42px] shrink-0">
-                    {meta.label}
-                  </span>
-                  <span className="text-[11.5px] text-[#6B6B74] truncate">
-                    {unavailable
-                      ? 'Unavailable in this browser'
-                      : meta.note}
-                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-mono text-[12.5px] font-semibold text-[#111113]">
+                        {meta.label}
+                      </span>
+                      <span className="font-mono text-[10.5px] text-[#76767F]">
+                        .{meta.extension}
+                      </span>
+                      {!unavailable && (
+                        <span
+                          className={`text-[10.5px] font-medium ${
+                            meta.supportsTransparency ? 'text-[#15803D]' : 'text-[#888891]'
+                          }`}
+                        >
+                          {meta.supportsTransparency ? 'Alpha supported' : 'No transparency'}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-[#6B6B74] truncate">
+                      {unavailable ? 'Unavailable in this browser encoder' : meta.note}
+                    </p>
+                  </div>
                 </button>
 
                 <div className="flex items-center gap-2 shrink-0">

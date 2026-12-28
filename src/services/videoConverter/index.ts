@@ -154,10 +154,7 @@ export async function convertVideoFile(
       buildVideoFFmpegArgs(inPath, outPath, options, callbacks.sourceHeight),
   });
 
-  const blob = new Blob(
-    [data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer],
-    { type: meta.mimeType }
-  );
+  const blob = new Blob([data as Uint8Array<ArrayBuffer>], { type: meta.mimeType });
 
   if (blob.size === 0) {
     throw new Error('Conversion produced an empty video file.');
@@ -170,5 +167,65 @@ export async function convertVideoFile(
     size: blob.size,
     mimeType: meta.mimeType,
     format: meta.label,
+  };
+}
+
+/**
+ * Strips the video stream and extracts audio as a real 192 kbps MP3 file
+ * using the shared single-threaded FFmpeg.wasm worker.
+ */
+export async function extractAudioFromVideo(
+  file: File,
+  callbacks: {
+    sourceDurationSec?: number;
+    bitrateKbps?: number;
+    signal?: AbortSignal;
+    onPhase?: (phase: MediaEnginePhase, detail?: string) => void;
+    onProgress?: (percent: number | null) => void;
+  } = {}
+): Promise<VideoConversionResult> {
+  if (!file || file.size === 0) {
+    throw new Error('The selected video file is empty (0 bytes).');
+  }
+  const detected = detectVideoInputFormat(file.name, file.type);
+  if (!detected) {
+    throw new Error('This video format is not supported.');
+  }
+
+  const inputExt = getExtension(file.name) || detected;
+  const bitrate = callbacks.bitrateKbps ?? 192;
+
+  const { data } = await runFFmpegJob({
+    inputFile: file,
+    inputExt,
+    outputExt: 'mp3',
+    expectedDurationSec: callbacks.sourceDurationSec,
+    signal: callbacks.signal,
+    onPhase: callbacks.onPhase,
+    onProgress: callbacks.onProgress,
+    args: (inPath, outPath) => [
+      '-i',
+      inPath,
+      '-vn',
+      '-c:a',
+      'libmp3lame',
+      '-b:a',
+      `${bitrate}k`,
+      outPath,
+    ],
+  });
+
+  const blob = new Blob([data as Uint8Array<ArrayBuffer>], { type: 'audio/mpeg' });
+  if (blob.size === 0) {
+    throw new Error('No audio track could be extracted from this video.');
+  }
+
+  return {
+    filename: buildOutputFilename(file.name, 'mp3'),
+    blob,
+    url: URL.createObjectURL(blob),
+    size: blob.size,
+    mimeType: 'audio/mpeg',
+    format: 'MP3',
   };
 }

@@ -95,7 +95,7 @@ import {
   getImageFormatMeta,
 } from '../services/imageConverter';
 import { probeBrowserCanvasEncoder } from '../utils/imageEncoders';
-import { downloadArtifact, downloadArtifactsAsZip } from '../services/conversionManager';
+import { downloadArtifact, downloadArtifactsAsZip, downloadBlob } from '../services/conversionManager';
 
 interface ImageConverterPageProps {
   preferences: UserPreferences;
@@ -1112,6 +1112,28 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
               </motion.div>
             )}
 
+            {completedJobs.length === 1 &&
+              completedJobs[0].result &&
+              totalOutBytes >= totalOrigBytes && (
+                <div className="mx-5 sm:mx-6 mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-[11px] bg-[#FFFBEB] border border-[#FDE68A] px-3.5 py-2.5 text-[12px] text-[#92400E]">
+                  <div className="flex items-start gap-2 min-w-0 flex-1">
+                    <AlertTriangle size={14} className="shrink-0 mt-0.5 text-[#D97706]" />
+                    <span>
+                      The converted file ({formatBytes(totalOutBytes)}) is{' '}
+                      {totalOutBytes > totalOrigBytes ? 'larger than' : 'the same size as'} your original ({formatBytes(totalOrigBytes)}). Consider keeping the original or switching to WEBP/JPG with lower quality.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => downloadBlob(completedJobs[0].file, completedJobs[0].originalName)}
+                    className="press-scale inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-white border border-[#F59E0B]/40 text-[#92400E] text-[11.5px] font-semibold hover:bg-[#FEF3C7] shrink-0"
+                  >
+                    <Download size={12} />
+                    <span>Keep original</span>
+                  </button>
+                </div>
+              )}
+
             {/* Batch status bar with Retry failed & Convert pending */}
             {jobs.length > 1 && (
               <div className="flex flex-wrap items-center justify-between gap-2.5 px-5 sm:px-6 py-3 bg-[#F7F6F3] text-[12px] text-[#5B5B63]">
@@ -1480,11 +1502,14 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
                       })}
                     </div>
 
-                    <div className="rounded-[10px] bg-white border border-black/[0.06] p-3 flex flex-wrap items-center justify-between gap-3">
-                      <div className="space-y-1 min-w-0 flex-1">
-                        <p className="text-[12px] font-semibold text-[#111113]">
-                          Recommended: <span className="font-mono text-[#0057FF]">{recommendation.label}</span>
-                          {recommendation.quality ? ` · ${recommendation.quality}% quality` : ''}
+                    <div className="rounded-[10px] bg-white border border-[#0057FF]/22 p-3.5 space-y-2.5">
+                      <div className="space-y-1 min-w-0">
+                        <p className="text-[10px] font-bold uppercase tracking-[0.07em] text-[#0057FF]">
+                          Recommended for you
+                        </p>
+                        <p className="text-[13px] font-semibold text-[#111113]">
+                          <span className="font-mono text-[#0057FF]">{recommendation.label}</span>
+                          {recommendation.quality ? ` · ${recommendation.quality}% quality` : ' · Lossless'}
                         </p>
                         <p className="text-[11.5px] text-[#5B5B63] leading-snug">
                           {recommendation.reason}
@@ -1495,16 +1520,37 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
                           </p>
                         )}
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setExportMode('single');
-                          applyRecommendation();
-                        }}
-                        className="press-scale px-3 py-1.5 rounded-[8px] bg-[#EEF4FF] text-[#0057FF] text-[12px] font-semibold hover:bg-[#0057FF] hover:text-white transition-colors whitespace-nowrap shrink-0"
-                      >
-                        Apply
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExportMode('single');
+                            applyRecommendation();
+                          }}
+                          className="press-scale px-3 py-1.5 rounded-[8px] bg-[#0057FF] text-white text-[12px] font-semibold hover:bg-[#0046D5] transition-colors whitespace-nowrap shrink-0"
+                        >
+                          Use recommendation
+                        </button>
+                        {jobs.length === 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setExportMode('multi');
+                              setShowAssistant(false);
+                            }}
+                            className="press-scale px-3 py-1.5 rounded-[8px] bg-[#EEF4FF] text-[#0057FF] text-[12px] font-semibold hover:bg-[#DCE9FF] transition-colors whitespace-nowrap shrink-0"
+                          >
+                            Export multiple formats
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setShowAssistant(false)}
+                          className="px-2.5 py-1.5 rounded-[8px] text-[11.5px] font-medium text-[#5B5B63] hover:text-[#111113]"
+                        >
+                          Choose manually
+                        </button>
+                      </div>
                     </div>
                   </motion.div>
                 )}

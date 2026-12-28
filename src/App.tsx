@@ -288,6 +288,13 @@ export default function App() {
             onAddHistory={addHistoryEntry}
             onNotify={pushToast}
             onFileDetected={handleFileDetected}
+            onOpenPdfOptimizer={(file) =>
+              handleNavigate('pdf', {
+                pdfSubTool: 'compress-pdf',
+                files: [file],
+                timestamp: Date.now(),
+              })
+            }
           />
         );
 

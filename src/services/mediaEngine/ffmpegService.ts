@@ -157,6 +157,9 @@ export function normalizeMediaError(
   if (/Invalid data found when processing input|moov atom not found|EBML header parsing failed/i.test(combined)) {
     return 'The file appears to be damaged or incomplete. Your original file has not been modified.';
   }
+  if (/Output file #0 does not contain any stream|does not contain any stream|matches no streams/i.test(combined)) {
+    return 'This file does not contain an audio track to extract. Your original file has not been modified.';
+  }
   if (/Decoder.*not found|Encoder.*not found|Unsupported codec|Unknown decoder|Unknown encoder/i.test(combined)) {
     return 'This file uses a codec that is not supported by the local browser converter.';
   }
@@ -261,11 +264,14 @@ export async function runFFmpegJob(params: RunFFmpegJobParams): Promise<RunFFmpe
     params.onPhase?.('preparing', 'Preparing file in browser memory…');
     params.onProgress?.(null);
 
-    const inputBytes = new Uint8Array(await params.inputFile.arrayBuffer());
-    if (inputBytes.byteLength === 0) {
-      throw new Error('The selected file is empty (0 bytes).');
+    // Scope input buffer so it becomes GC-eligible immediately after copying into WASM FS
+    {
+      const inputBytes = new Uint8Array(await params.inputFile.arrayBuffer());
+      if (inputBytes.byteLength === 0) {
+        throw new Error('The selected file is empty (0 bytes).');
+      }
+      await ff.writeFile(inputPath, inputBytes);
     }
-    await ff.writeFile(inputPath, inputBytes);
 
     if (params.signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
@@ -303,7 +309,7 @@ export async function runFFmpegJob(params: RunFFmpegJobParams): Promise<RunFFmpe
     const tail = logs.slice(-24).join('\n');
     const normalized =
       err instanceof Error &&
-      /^(Your browser|The file appears|This file uses|Conversion was cancelled|Could not load|The local media|Conversion failed|Another audio)/i.test(
+      /^(Your browser|The file appears|This file (uses|does not)|Conversion was cancelled|Could not load|The local media|Conversion failed|Another audio)/i.test(
         err.message
       )
         ? err.message
@@ -422,8 +428,10 @@ export async function probeFileWithFFmpeg(
   try {
     ff = await getFFmpegInstance();
     ff.on('log', logHandler);
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    await ff.writeFile(inputPath, bytes);
+    {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      await ff.writeFile(inputPath, bytes);
+    }
     await ff.exec(['-i', inputPath, '-hide_banner']);
   } catch {
     // Expected: FFmpeg exits non-zero when no output file is passed

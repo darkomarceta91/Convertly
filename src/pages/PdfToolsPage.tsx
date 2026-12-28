@@ -49,6 +49,7 @@ import {
   sniffFileSignature,
 } from '../utils/fileUtils';
 import {
+  PdfCompressionMode,
   PdfOptimizeResult,
   getPdfMetadataAndThumbnails,
   getPdfPageCount,
@@ -60,7 +61,8 @@ import {
   splitPdf,
 } from '../services/pdfConverter';
 import { createImagePreviewUrl } from '../services/imageConverter';
-import { downloadArtifact, downloadArtifactsAsZip } from '../services/conversionManager';
+import { downloadArtifact, downloadArtifactsAsZip, downloadBlob } from '../services/conversionManager';
+import { CompressionComparison } from '../components/CompressionComparison';
 
 interface PdfToolsPageProps {
   preferences: UserPreferences;
@@ -219,6 +221,7 @@ export const PdfToolsPage: React.FC<PdfToolsPageProps> = ({
 
   // --- Tool 6: Compress / Optimize PDF ---
   const [optFile, setOptFile] = useState<File | null>(null);
+  const [optMode, setOptMode] = useState<PdfCompressionMode>('best');
   const [optStripMetadata, setOptStripMetadata] = useState(true);
   const [optResult, setOptResult] = useState<PdfOptimizeResult | null>(null);
 
@@ -743,7 +746,7 @@ export const PdfToolsPage: React.FC<PdfToolsPageProps> = ({
     setOptResult(null);
 
     try {
-      const res = await optimizePdf(optFile, optStripMetadata, (pct) => setProgress(pct));
+      const res = await optimizePdf(optFile, optStripMetadata, (pct) => setProgress(pct), optMode);
       if (res.artifact) trackUrl(res.artifact.url);
       setOptResult(res);
       triggerScrollToDownload();
@@ -755,12 +758,19 @@ export const PdfToolsPage: React.FC<PdfToolsPageProps> = ({
         originalSize: res.originalSize,
         resultSize: res.wasReduced ? res.optimizedSize : res.originalSize,
         tool: 'Optimize PDF',
+        compressionMode: optMode,
         settings: { route: 'pdf', pdfSubTool: 'compress-pdf' },
       });
       if (res.wasReduced) {
-        onNotify('success', 'PDF optimized', 'Structural overhead was reduced without losing sharpness.');
+        onNotify(
+          'success',
+          'PDF optimized',
+          optMode === 'best'
+            ? 'Structural overhead was reduced without losing sharpness.'
+            : 'Pages were recompressed to reduce file size.'
+        );
       } else {
-        onNotify('info', 'Already optimized', 'No smaller structural version was produced.');
+        onNotify('info', 'No reduction achieved', 'Keep your original PDF — the output was not smaller.');
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'PDF optimization failed.';
@@ -2096,7 +2106,8 @@ export const PdfToolsPage: React.FC<PdfToolsPageProps> = ({
         <div className="space-y-6">
           <div className="rounded-[14px] bg-[#F6F5F2] px-5 py-4 text-[13px] text-[#5B5B63] leading-relaxed">
             <span className="font-semibold text-[#111113]">Honest optimization note:</span>{' '}
-            Browser-based optimization removes orphaned PDF objects, enables object streams, and optionally strips metadata without touching image sharpness. Some PDFs cannot be significantly compressed without recompressing embedded raster images. CONVERTLY will never report savings if the output file is not smaller.
+            <strong className="text-[#111113]">Maximum Quality</strong> runs lossless structural cleanup via pdf-lib (keeps selectable text and sharpness).{' '}
+            <strong className="text-[#111113]">Balanced</strong> and <strong className="text-[#111113]">Smallest File</strong> recompress pages as JPEG images — useful for scanned PDFs, though text becomes rasterized. We never report savings if the output is not smaller.
           </div>
 
           {!optFile ? (
@@ -2134,6 +2145,60 @@ export const PdfToolsPage: React.FC<PdfToolsPageProps> = ({
                 >
                   Change file
                 </button>
+              </div>
+
+              {/* Compression Mode Selector */}
+              <div className="space-y-2.5">
+                <p className="text-[12.5px] font-semibold text-[#111113]">
+                  Compression mode
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {([
+                    {
+                      id: 'best' as PdfCompressionMode,
+                      title: 'Maximum Quality',
+                      desc: 'Lossless structural pass · preserves text',
+                    },
+                    {
+                      id: 'balanced' as PdfCompressionMode,
+                      title: 'Balanced',
+                      desc: '76% JPEG pages · max 1650 px edge',
+                    },
+                    {
+                      id: 'smallest' as PdfCompressionMode,
+                      title: 'Smallest File',
+                      desc: '50% JPEG pages · max 1200 px edge',
+                    },
+                  ]).map((m) => {
+                    const active = optMode === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        disabled={isWorking}
+                        onClick={() => {
+                          setOptMode(m.id);
+                          if (optResult?.artifact) releaseUrl(optResult.artifact.url);
+                          setOptResult(null);
+                        }}
+                        className={[
+                          'press-scale text-left rounded-[11px] px-3.5 py-3 border transition-colors',
+                          active
+                            ? 'bg-[#EEF4FF] border-[#0057FF]/40'
+                            : 'bg-[#FAF9F7] border-black/[0.07] hover:border-black/[0.15]',
+                        ].join(' ')}
+                      >
+                        <p className="text-[13px] font-semibold text-[#111113]">{m.title}</p>
+                        <p className="text-[11.5px] text-[#5B5B63] mt-0.5 leading-snug">{m.desc}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+                {optMode !== 'best' && (
+                  <p className="text-[12px] text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-[9px] px-3 py-2 leading-snug">
+                    Image-based compression renders each page into a compressed JPEG and rebuilds the PDF. It works best on image-heavy or scanned PDFs; text will no longer be selectable.
+                  </p>
+                )}
               </div>
 
               <div className="flex items-center justify-between gap-4 py-3 border-y border-black/[0.055]">
@@ -2175,53 +2240,40 @@ export const PdfToolsPage: React.FC<PdfToolsPageProps> = ({
               {optResult && (
                 <div
                   ref={downloadSectionRef}
-                  className={[
-                    'scroll-mt-24 scroll-mb-24 rounded-[14px] border p-5 space-y-2.5 animate-fade-in',
-                    optResult.wasReduced
-                      ? 'bg-[#F2FBF5] border-[#C6EED2]'
-                      : 'bg-[#F7F6F3] border-black/[0.06]',
-                    optResult.artifact && isDownloadHighlighted ? 'download-card-highlight' : '',
-                  ].join(' ')}
+                  className="scroll-mt-24 scroll-mb-24 space-y-3 animate-fade-in"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[14px] font-semibold text-[#111113]">
-                        {optResult.wasReduced ? 'Your file is ready' : 'No reduction achieved'}
-                      </p>
-                      <p className="mt-1 font-mono text-[12px] text-[#5B5B63] tabular-nums truncate">
-                        {optResult.artifact && (
-                          <>
-                            <span className="font-sans font-medium text-[#14532D]">{optResult.artifact.filename}</span>
-                            <span className="text-[#15803D]/45 mx-1.5">·</span>
-                            <span className="font-semibold text-[#14532D]">PDF</span>
-                            <span className="text-[#15803D]/45 mx-1.5">·</span>
-                          </>
-                        )}
-                        {formatBytes(optResult.originalSize)} → {formatBytes(optResult.optimizedSize)}
-                        {optResult.wasReduced && (
-                          <span className="ml-2 text-[#15803D] font-semibold">
-                            {formatPercentDelta(optResult.originalSize, optResult.optimizedSize).label}
-                          </span>
-                        )}
-                      </p>
-                    </div>
-                    {optResult.artifact && (
-                      <button
-                        type="button"
-                        onClick={() => optResult.artifact && downloadArtifact(optResult.artifact)}
-                        className={[
-                          'press-scale inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-[9px] bg-[#15803D] text-white text-[13px] font-semibold hover:bg-[#166534] whitespace-nowrap shrink-0 w-full sm:w-auto',
-                          isDownloadHighlighted ? 'download-btn-highlight' : '',
-                        ].join(' ')}
-                      >
-                        <Download size={14} />
-                        <span>Download optimized PDF</span>
-                      </button>
-                    )}
-                  </div>
-                  <p className="text-[13px] text-[#5B5B63] leading-relaxed">
+                  <CompressionComparison
+                    originalFilename={optFile.name}
+                    originalFormat="PDF"
+                    originalSize={optResult.originalSize}
+                    outputFilename={optResult.artifact?.filename || optFile.name}
+                    outputFormat="PDF"
+                    outputSize={optResult.optimizedSize}
+                    qualityLabel={
+                      optResult.mode === 'best'
+                        ? 'Maximum Quality'
+                        : optResult.mode === 'balanced'
+                        ? 'Balanced'
+                        : 'Smallest File'
+                    }
+                    onDownloadOriginal={() => downloadBlob(optFile, optFile.name)}
+                  />
+                  <p className="text-[12.5px] text-[#5B5B63] leading-relaxed">
                     {optResult.explanation}
                   </p>
+                  {optResult.artifact && (
+                    <button
+                      type="button"
+                      onClick={() => optResult.artifact && downloadArtifact(optResult.artifact)}
+                      className={[
+                        'press-scale inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-[9px] bg-[#15803D] text-white text-[13px] font-semibold hover:bg-[#166534] whitespace-nowrap shrink-0 w-full sm:w-auto',
+                        isDownloadHighlighted ? 'download-btn-highlight' : '',
+                      ].join(' ')}
+                    >
+                      <Download size={14} />
+                      <span>Download optimized PDF</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>

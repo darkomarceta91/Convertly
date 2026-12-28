@@ -77,10 +77,7 @@ export async function convertAudioFile(
     args: (inPath, outPath) => buildAudioFFmpegArgs(inPath, outPath, options),
   });
 
-  const blob = new Blob(
-    [data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer],
-    { type: meta.mimeType }
-  );
+  const blob = new Blob([data as Uint8Array<ArrayBuffer>], { type: meta.mimeType });
 
   if (blob.size === 0) {
     throw new Error('Conversion produced an empty audio file.');

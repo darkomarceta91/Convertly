@@ -534,58 +534,144 @@ export async function organizePdf(
   };
 }
 
+export type PdfCompressionMode = 'best' | 'balanced' | 'smallest';
+
 export interface PdfOptimizeResult {
   artifact?: ConversionResultArtifact;
   originalSize: number;
   optimizedSize: number;
   wasReduced: boolean;
+  mode: PdfCompressionMode;
   explanation: string;
 }
 
 /**
- * Honest PDF structural optimization using pdf-lib.
- * Strips redundant document metadata and enables object-stream compression.
+ * Real PDF optimization using pdf-lib (structural lossless mode) and PDF.js
+ * page recompression (Balanced / Smallest File modes).
  * Never claims compression when the resulting file is larger or unchanged.
  */
 export async function optimizePdf(
   file: File,
   stripMetadata: boolean,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  mode: PdfCompressionMode = 'best'
 ): Promise<PdfOptimizeResult> {
-  onProgress?.(20);
-  let srcPdf: PDFDocument;
-  try {
-    const buffer = await file.arrayBuffer();
-    srcPdf = await PDFDocument.load(buffer, { ignoreEncryption: false });
-  } catch (err) {
-    throw normalizePdfError(err, file.name);
-  }
+  const originalSize = file.size;
+  let bytes: Uint8Array;
+  let explanationBase = '';
 
-  onProgress?.(50);
-  // Clone pages into a fresh PDFDocument to discard orphaned/incremental update objects
-  const cleanDoc = await PDFDocument.create();
-  const copied = await cleanDoc.copyPages(srcPdf, srcPdf.getPageIndices());
-  for (const p of copied) {
-    cleanDoc.addPage(p);
-  }
+  if (mode === 'best') {
+    onProgress?.(20);
+    let srcPdf: PDFDocument;
+    try {
+      const buffer = await file.arrayBuffer();
+      srcPdf = await PDFDocument.load(buffer, { ignoreEncryption: false });
+    } catch (err) {
+      throw normalizePdfError(err, file.name);
+    }
 
-  if (stripMetadata) {
-    cleanDoc.setTitle('');
-    cleanDoc.setAuthor('');
-    cleanDoc.setSubject('');
-    cleanDoc.setKeywords([]);
-    cleanDoc.setCreator('');
-    cleanDoc.setProducer('CONVERTLY');
-  }
+    onProgress?.(50);
+    // Clone pages into a fresh PDFDocument to discard orphaned/incremental update objects
+    const cleanDoc = await PDFDocument.create();
+    const copied = await cleanDoc.copyPages(srcPdf, srcPdf.getPageIndices());
+    for (const p of copied) {
+      cleanDoc.addPage(p);
+    }
 
-  onProgress?.(80);
-  const bytes = await cleanDoc.save({
-    useObjectStreams: true,
-    addDefaultPage: false,
-  });
+    if (stripMetadata) {
+      cleanDoc.setTitle('');
+      cleanDoc.setAuthor('');
+      cleanDoc.setSubject('');
+      cleanDoc.setKeywords([]);
+      cleanDoc.setCreator('');
+      cleanDoc.setProducer('CONVERTLY');
+    }
+
+    onProgress?.(80);
+    bytes = await cleanDoc.save({
+      useObjectStreams: true,
+      addDefaultPage: false,
+    });
+    explanationBase = `Removed unused incremental objects${stripMetadata ? ' and optional metadata' : ''} without changing image or text sharpness.`;
+  } else {
+    // Raster page recompression via PDF.js + JPEG + pdf-lib
+    const jpegQuality = mode === 'smallest' ? 0.5 : 0.76;
+    const baseScale = mode === 'smallest' ? 1.05 : 1.4;
+    const maxEdgePx = mode === 'smallest' ? 1200 : 1650;
+
+    onProgress?.(10);
+    const { task, pdfDoc } = await loadPdfJsDocument(file);
+    const outDoc = await PDFDocument.create();
+    const totalPages = pdfDoc.numPages;
+
+    try {
+      for (let i = 1; i <= totalPages; i += 1) {
+        onProgress?.(10 + Math.round(((i - 1) / Math.max(1, totalPages)) * 78));
+        const page = await pdfDoc.getPage(i);
+        const rawViewport = page.getViewport({ scale: 1 });
+        const pageW = rawViewport.width;
+        const pageH = rawViewport.height;
+        const capScale = Math.min(
+          baseScale,
+          maxEdgePx / Math.max(pageW, pageH, 1)
+        );
+        const viewport = page.getViewport({ scale: Math.max(0.4, capScale) });
+
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.floor(viewport.width));
+        canvas.height = Math.max(1, Math.floor(viewport.height));
+
+        try {
+          const ctx = canvas.getContext('2d');
+          if (!ctx) throw new Error('Unable to create canvas context for PDF compression.');
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+          await page.render({
+            canvasContext: ctx,
+            canvas,
+            viewport,
+          }).promise;
+
+          const jpgBlob = await new Promise<Blob>((resolve, reject) => {
+            canvas.toBlob(
+              (b) => (b ? resolve(b) : reject(new Error(`Failed to recompress page ${i}.`))),
+              'image/jpeg',
+              jpegQuality
+            );
+          });
+          const jpgBytes = await jpgBlob.arrayBuffer();
+          const embedded = await outDoc.embedJpg(jpgBytes);
+          const outPage = outDoc.addPage([pageW, pageH]);
+          outPage.drawImage(embedded, { x: 0, y: 0, width: pageW, height: pageH });
+        } finally {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+      }
+    } finally {
+      await task.destroy();
+    }
+
+    if (stripMetadata) {
+      outDoc.setTitle('');
+      outDoc.setAuthor('');
+      outDoc.setSubject('');
+      outDoc.setKeywords([]);
+      outDoc.setCreator('');
+      outDoc.setProducer('CONVERTLY');
+    }
+
+    onProgress?.(92);
+    bytes = await outDoc.save({ useObjectStreams: true });
+    explanationBase =
+      `Recompressed ${totalPages} ${totalPages === 1 ? 'page' : 'pages'} at ` +
+      `${Math.round(jpegQuality * 100)}% JPEG quality (max ${maxEdgePx} px edge)` +
+      `${stripMetadata ? ' and stripped optional metadata' : ''}. ` +
+      `Note: page content was rasterized, so text is no longer selectable.`;
+  }
 
   const optimizedSize = bytes.byteLength;
-  const originalSize = file.size;
   const wasReduced = optimizedSize < originalSize;
 
   onProgress?.(100);
@@ -595,9 +681,13 @@ export async function optimizePdf(
       originalSize,
       optimizedSize,
       wasReduced: false,
+      mode,
       explanation:
-        `Structural optimization produced ${(optimizedSize / 1024).toFixed(1)} KB versus the original ${(originalSize / 1024).toFixed(1)} KB. ` +
-        `This PDF is already tightly packed. Meaningful further reduction requires recompressing embedded raster images or lowering their resolution (for example, exporting pages to compressed JPG and rebuilding the PDF).`,
+        mode === 'best'
+          ? `Lossless structural optimization produced ${(optimizedSize / 1024).toFixed(1)} KB versus the original ${(originalSize / 1024).toFixed(1)} KB. ` +
+            `This PDF is already tightly packed. Try Balanced or Smallest File mode to recompress embedded page imagery (note: text becomes rasterized).`
+          : `Recompression produced ${(optimizedSize / 1024).toFixed(1)} KB versus the original ${(originalSize / 1024).toFixed(1)} KB. ` +
+            `Text-heavy or vector PDFs are often smaller than rasterized JPEG pages — keep your original file instead.`,
     };
   }
 
@@ -611,7 +701,7 @@ export async function optimizePdf(
   return {
     artifact: {
       id: createId('optpdf'),
-      filename: buildOutputFilename(file.name, 'pdf', '_optimized'),
+      filename: buildOutputFilename(file.name, 'pdf', mode === 'best' ? '_optimized' : `_${mode}`),
       blob,
       url: URL.createObjectURL(blob),
       size: blob.size,
@@ -621,6 +711,7 @@ export async function optimizePdf(
     originalSize,
     optimizedSize,
     wasReduced: true,
-    explanation: `Removed unused incremental objects${stripMetadata ? ' and optional metadata' : ''}, saving ${savedPct}% without reducing image or text sharpness.`,
+    mode,
+    explanation: `Saved ${savedPct}%. ${explanationBase}`,
   };
 }

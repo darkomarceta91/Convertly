@@ -19,6 +19,14 @@ import { DropZone } from '../../DropZone';
 import { FileFormatIcon } from '../../FileFormatIcon';
 import { FileRecognitionEvent } from '../../FileRecognitionOverlay';
 import { CompactAudioPlayer } from './CompactAudioPlayer';
+import { SmartAssistantCard } from '../../SmartAssistantCard';
+import { CompressionComparison } from '../../CompressionComparison';
+import {
+  AUDIO_GOALS,
+  AudioAssistantPatch,
+  SmartAssistantRecommendation,
+  getAudioRecommendation,
+} from '../../../services/smartAssistant/index';
 import {
   AUDIO_ACCEPT,
   AUDIO_BITRATES,
@@ -98,6 +106,25 @@ export const AudioConverterPage: React.FC<AudioConverterPageProps> = ({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isZipping, setIsZipping] = useState(false);
+  const [assistantGoal, setAssistantGoal] = useState<string>('compatibility');
+  const [assistantAppliedKey, setAssistantAppliedKey] = useState<string | null>(null);
+  const [exportMode, setExportMode] = useState<'single' | 'multi'>('single');
+  const [multiFormats, setMultiFormats] = useState<AudioOutputFormat[]>(['mp3', 'ogg']);
+  const [multiResults, setMultiResults] = useState<
+    Record<
+      string,
+      | {
+          status: JobStatus;
+          phase?: MediaEnginePhase;
+          phaseDetail?: string;
+          progress: number | null;
+          result?: AudioConversionResult;
+          error?: string;
+        }
+      | undefined
+    >
+  >({});
+  const [compressionPreset, setCompressionPreset] = useState<'best' | 'balanced' | 'smallest' | null>('balanced');
   const [options, setOptions] = useState<AudioConversionOptions>({
     outputFormat: 'mp3',
     bitrateKbps: 192,
@@ -240,6 +267,18 @@ export const AudioConverterPage: React.FC<AudioConverterPageProps> = ({
     });
   };
 
+  const clearMultiResults = () => {
+    setMultiResults((prev) => {
+      Object.values(prev).forEach((entry) => {
+        if (entry?.result?.url) {
+          safeRevokeUrl(entry.result.url);
+          trackedUrlsRef.current.delete(entry.result.url);
+        }
+      });
+      return {};
+    });
+  };
+
   const clearAll = () => {
     abortRef.current?.abort();
     jobs.forEach((j) => {
@@ -250,12 +289,16 @@ export const AudioConverterPage: React.FC<AudioConverterPageProps> = ({
         trackedUrlsRef.current.delete(j.result.url);
       }
     });
+    clearMultiResults();
     setJobs([]);
+    setExportMode('single');
+    setAssistantAppliedKey(null);
     setUploadError(null);
     resetHighlight();
   };
 
   const resetResultsOnSettingChange = () => {
+    setAssistantAppliedKey(null);
     setJobs((prev) =>
       prev.map((j) => {
         if (j.status === 'processing' || j.status === 'waiting') return j;
@@ -396,10 +439,213 @@ export const AudioConverterPage: React.FC<AudioConverterPageProps> = ({
     }
   };
 
+  const runMultiExport = async (targetJob: AudioJob) => {
+    if (isProcessing || multiFormats.length === 0) return;
+    if (isMediaEngineBusy()) {
+      onNotify(
+        'warning',
+        'Media engine busy',
+        'Another audio or video conversion is already active. Please wait or cancel it first.'
+      );
+      return;
+    }
+
+    clearMultiResults();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setIsProcessing(true);
+    let succeeded = 0;
+
+    try {
+      for (const fmt of multiFormats) {
+        if (controller.signal.aborted) break;
+        setMultiResults((prev) => ({
+          ...prev,
+          [fmt]: {
+            status: 'processing',
+            phase: 'loading-engine',
+            phaseDetail: 'Preparing local media engine…',
+            progress: null,
+          },
+        }));
+
+        try {
+          const result = await convertAudioFile(
+            targetJob.file,
+            {
+              outputFormat: fmt,
+              bitrateKbps: options.bitrateKbps,
+              sampleRate: options.sampleRate,
+              channels: options.channels,
+            },
+            {
+              expectedDurationSec: targetJob.metadata?.durationSec,
+              signal: controller.signal,
+              onPhase: (phase, detail) => {
+                setMultiResults((prev) => ({
+                  ...prev,
+                  [fmt]: {
+                    ...(prev[fmt] ?? { status: 'processing', progress: null }),
+                    phase,
+                    phaseDetail: detail,
+                  },
+                }));
+              },
+              onProgress: (pct) => {
+                setMultiResults((prev) => ({
+                  ...prev,
+                  [fmt]: {
+                    ...(prev[fmt] ?? { status: 'processing', progress: null }),
+                    progress: pct,
+                  },
+                }));
+              },
+            }
+          );
+
+          trackedUrlsRef.current.add(result.url);
+          setMultiResults((prev) => ({
+            ...prev,
+            [fmt]: { status: 'completed', phase: 'idle', progress: 100, result },
+          }));
+          onAddHistory({
+            originalName: targetJob.file.name,
+            sourceFormat: targetJob.inputFormat.toUpperCase(),
+            targetFormat: result.format,
+            status: 'completed',
+            originalSize: targetJob.file.size,
+            resultSize: result.size,
+            tool: 'Audio Converter',
+            settings: {
+              route: 'audio',
+              audioTargetFormat: fmt,
+            },
+          });
+          succeeded += 1;
+        } catch (err) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Conversion failed. Your original file has not been modified.';
+          setMultiResults((prev) => ({
+            ...prev,
+            [fmt]: { status: 'failed', phase: 'idle', progress: null, error: msg },
+          }));
+        }
+      }
+
+      if (succeeded > 0 && !controller.signal.aborted) {
+        onNotify(
+          'success',
+          `${succeeded} format${succeeded === 1 ? '' : 's'} exported`,
+          'Ready to download individually or as a ZIP bundle.'
+        );
+        triggerScroll();
+      }
+    } finally {
+      abortRef.current = null;
+      setIsProcessing(false);
+    }
+  };
+
+  const applyCompressionPreset = (preset: 'best' | 'balanced' | 'smallest') => {
+    setCompressionPreset(preset);
+    if (preset === 'best') {
+      setOptions((prev) => ({
+        ...prev,
+        outputFormat: 'flac',
+        sampleRate: 'original',
+        channels: 'original',
+      }));
+    } else if (preset === 'balanced') {
+      setOptions((prev) => ({
+        ...prev,
+        outputFormat: getAudioFormatMeta(prev.outputFormat).supportsBitrate ? prev.outputFormat : 'mp3',
+        bitrateKbps: 192,
+        sampleRate: 'original',
+      }));
+    } else {
+      setOptions((prev) => ({
+        ...prev,
+        outputFormat: 'mp3',
+        bitrateKbps: 96,
+        sampleRate: 44100,
+      }));
+    }
+    resetResultsOnSettingChange();
+  };
+
+  const toggleMultiFormat = (fmt: AudioOutputFormat) => {
+    setMultiFormats((prev) =>
+      prev.includes(fmt) ? prev.filter((f) => f !== fmt) : [...prev, fmt]
+    );
+  };
+
+  const primaryJob = jobs[0];
+  const activeExportMode: 'single' | 'multi' = jobs.length === 1 ? exportMode : 'single';
+  const assistantRecommendation = primaryJob
+    ? getAudioRecommendation(
+        primaryJob.inputFormat,
+        primaryJob.file.size,
+        assistantGoal,
+        primaryJob.metadata
+      )
+    : null;
+
+  const handleUseAssistantRecommendation = (
+    rec: SmartAssistantRecommendation<AudioAssistantPatch>
+  ) => {
+    if (rec.actionKind === 'multi-export') {
+      if (jobs.length === 1) {
+        setExportMode('multi');
+        setAssistantAppliedKey(`${assistantGoal}:multi`);
+      } else {
+        onNotify(
+          'info',
+          'Single-track feature',
+          'Keep 1 audio file in the queue to export it to multiple formats at once.'
+        );
+      }
+      return;
+    }
+
+    if (rec.patch) {
+      setExportMode('single');
+      setOptions((prev) => ({
+        ...prev,
+        outputFormat: rec.patch!.outputFormat,
+        ...(rec.patch!.bitrateKbps !== undefined ? { bitrateKbps: rec.patch!.bitrateKbps } : {}),
+        ...(rec.patch!.sampleRate !== undefined ? { sampleRate: rec.patch!.sampleRate } : {}),
+        ...(rec.patch!.channels !== undefined ? { channels: rec.patch!.channels } : {}),
+      }));
+      setCompressionPreset(
+        rec.goal === 'quality'
+          ? 'best'
+          : rec.goal === 'reduce-size'
+          ? 'smallest'
+          : rec.goal === 'compatibility'
+          ? 'balanced'
+          : null
+      );
+      resetResultsOnSettingChange();
+      setAssistantAppliedKey(`${assistantGoal}:${rec.outputFormat}`);
+    }
+  };
+
   const formatMeta = getAudioFormatMeta(options.outputFormat);
-  const completedResults = jobs.map((j) => j.result).filter((r): r is AudioConversionResult => Boolean(r));
+  const completedSingleResults = jobs
+    .map((j) => j.result)
+    .filter((r): r is AudioConversionResult => Boolean(r));
+  const completedMultiResults = multiFormats
+    .map((f) => multiResults[f]?.result)
+    .filter((r): r is AudioConversionResult => Boolean(r));
+  const completedResults =
+    activeExportMode === 'multi' ? completedMultiResults : completedSingleResults;
   const waitingIds = jobs.filter((j) => j.status === 'waiting' || j.status === 'failed').map((j) => j.id);
   const memoryWarning = jobs.map((j) => estimateMemoryWarning(j.file.size, 'audio')).find(Boolean);
+  const currentQualityLabel = formatMeta.supportsBitrate
+    ? `${formatMeta.label} · ${options.bitrateKbps} kbps`
+    : `${formatMeta.label} · Lossless`;
 
   const handleDownloadAllZip = async () => {
     if (completedResults.length < 2 || isZipping) return;
@@ -497,12 +743,57 @@ export const AudioConverterPage: React.FC<AudioConverterPageProps> = ({
         </div>
       ) : (
         <div className="space-y-5">
+          {primaryJob && assistantRecommendation && (
+            <SmartAssistantCard<AudioAssistantPatch>
+              goals={AUDIO_GOALS}
+              selectedGoal={assistantGoal}
+              onSelectGoal={setAssistantGoal}
+              recommendation={assistantRecommendation}
+              isApplied={
+                assistantAppliedKey === `${assistantGoal}:${assistantRecommendation.outputFormat}`
+              }
+              onUseRecommendation={handleUseAssistantRecommendation}
+            />
+          )}
+
           {/* Output settings panel */}
           <div className="rounded-[16px] bg-white shadow-surface p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-[13.5px] font-semibold text-[#111113]">
-                <Music size={15} className="text-[#C2410C]" />
-                <span>Output settings</span>
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-2 text-[13.5px] font-semibold text-[#111113]">
+                  <Music size={15} className="text-[#C2410C]" />
+                  <span>Output settings</span>
+                </div>
+                {jobs.length === 1 && (
+                  <div className="inline-flex rounded-[9px] bg-[#F3F2EF] p-0.5 border border-black/[0.04]">
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => setExportMode('single')}
+                      className={[
+                        'px-2.5 py-1 rounded-[7px] text-[11.5px] font-semibold transition-colors',
+                        activeExportMode === 'single'
+                          ? 'bg-white text-[#111113] shadow-sm'
+                          : 'text-[#5B5B63] hover:text-[#111113]',
+                      ].join(' ')}
+                    >
+                      Single
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => setExportMode('multi')}
+                      className={[
+                        'px-2.5 py-1 rounded-[7px] text-[11.5px] font-semibold transition-colors',
+                        activeExportMode === 'multi'
+                          ? 'bg-white text-[#111113] shadow-sm'
+                          : 'text-[#5B5B63] hover:text-[#111113]',
+                      ].join(' ')}
+                    >
+                      Multiple formats
+                    </button>
+                  </div>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <input
@@ -538,120 +829,345 @@ export const AudioConverterPage: React.FC<AudioConverterPageProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-              {/* Format */}
-              <div className="space-y-1.5">
-                <label className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
-                  Output format
-                </label>
-                <div className="grid grid-cols-4 gap-1 p-1 rounded-[10px] bg-[#F3F2EF]">
-                  {AUDIO_OUTPUT_FORMATS.map((fmt) => (
-                    <button
-                      key={fmt.id}
-                      type="button"
-                      disabled={isProcessing}
-                      onClick={() => {
-                        setOptions((prev) => ({ ...prev, outputFormat: fmt.id as AudioOutputFormat }));
-                        resetResultsOnSettingChange();
-                      }}
-                      className={[
-                        'py-1.5 rounded-[7px] font-mono text-[12px] font-semibold transition-colors',
-                        options.outputFormat === fmt.id
-                          ? 'bg-white text-[#111113] shadow-sm'
-                          : 'text-[#5B5B63] hover:text-[#111113]',
-                      ].join(' ')}
-                    >
-                      {fmt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Bitrate (only shown when lossy encoder supports it) */}
-              {formatMeta.supportsBitrate ? (
-                <label className="space-y-1.5 block">
-                  <span className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
-                    Bitrate
-                  </span>
-                  <select
-                    value={options.bitrateKbps}
-                    disabled={isProcessing}
-                    onChange={(e) => {
-                      setOptions((prev) => ({
-                        ...prev,
-                        bitrateKbps: Number(e.target.value) as AudioBitrateKbps,
-                      }));
-                      resetResultsOnSettingChange();
-                    }}
-                    className="w-full min-h-[38px] rounded-[10px] bg-[#F3F2EF] border border-black/[0.06] px-3 font-mono text-[12.5px] text-[#111113]"
-                  >
-                    {AUDIO_BITRATES.map((b) => (
-                      <option key={b} value={b}>
-                        {b} kbps
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : (
+            {activeExportMode === 'single' ? (
+              <>
+                {/* Smart Compression quick presets */}
                 <div className="space-y-1.5">
-                  <span className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
-                    Compression
-                  </span>
-                  <div className="min-h-[38px] rounded-[10px] bg-[#FAF9F7] border border-black/[0.05] px-3 flex items-center text-[12.5px] text-[#5B5B63]">
-                    Lossless ({formatMeta.label} ignores bitrate)
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
+                      Compression mode
+                    </span>
+                    <span className="text-[11px] text-[#76767F]">
+                      Actual size depends on source codec & length
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {(
+                      [
+                        {
+                          id: 'best' as const,
+                          label: 'Maximum Quality',
+                          desc: 'FLAC lossless · Original sample rate',
+                        },
+                        {
+                          id: 'balanced' as const,
+                          label: 'Balanced',
+                          desc: '192 kbps lossy · Clean everyday playback',
+                        },
+                        {
+                          id: 'smallest' as const,
+                          label: 'Smallest File',
+                          desc: 'MP3 · 96 kbps · 44.1 kHz',
+                        },
+                      ] as const
+                    ).map((mode) => (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        disabled={isProcessing}
+                        onClick={() => applyCompressionPreset(mode.id)}
+                        className={[
+                          'press-scale text-left rounded-[10px] px-3 py-2 border transition-colors',
+                          compressionPreset === mode.id
+                            ? 'bg-[#EEF4FF] border-[#0057FF]/40 text-[#111113]'
+                            : 'bg-[#FAF9F7] border-black/[0.06] text-[#4A4A52] hover:border-black/[0.14]',
+                        ].join(' ')}
+                      >
+                        <p className="text-[12.5px] font-semibold text-[#111113]">{mode.label}</p>
+                        <p className="text-[11px] text-[#6B6B74] mt-0.5">{mode.desc}</p>
+                      </button>
+                    ))}
                   </div>
                 </div>
-              )}
 
-              {/* Sample rate */}
-              <label className="space-y-1.5 block">
-                <span className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
-                  Sample rate
-                </span>
-                <select
-                  value={options.sampleRate}
-                  disabled={isProcessing}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setOptions((prev) => ({
-                      ...prev,
-                      sampleRate: (val === 'original' ? 'original' : Number(val)) as AudioSampleRate,
-                    }));
-                    resetResultsOnSettingChange();
-                  }}
-                  className="w-full min-h-[38px] rounded-[10px] bg-[#F3F2EF] border border-black/[0.06] px-3 font-mono text-[12.5px] text-[#111113]"
-                >
-                  {AUDIO_SAMPLE_RATES.map((sr) => (
-                    <option key={String(sr)} value={String(sr)}>
-                      {sr === 'original' ? 'Original' : `${sr.toLocaleString()} Hz`}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                  {/* Format */}
+                  <div className="space-y-1.5">
+                    <label className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
+                      Output format
+                    </label>
+                    <div className="grid grid-cols-4 gap-1 p-1 rounded-[10px] bg-[#F3F2EF]">
+                      {AUDIO_OUTPUT_FORMATS.map((fmt) => (
+                        <button
+                          key={fmt.id}
+                          type="button"
+                          disabled={isProcessing}
+                          onClick={() => {
+                            setCompressionPreset(null);
+                            setOptions((prev) => ({ ...prev, outputFormat: fmt.id as AudioOutputFormat }));
+                            resetResultsOnSettingChange();
+                          }}
+                          className={[
+                            'py-1.5 rounded-[7px] font-mono text-[12px] font-semibold transition-colors',
+                            options.outputFormat === fmt.id
+                              ? 'bg-white text-[#111113] shadow-sm'
+                              : 'text-[#5B5B63] hover:text-[#111113]',
+                          ].join(' ')}
+                        >
+                          {fmt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
-              {/* Channels */}
-              <label className="space-y-1.5 block">
-                <span className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
-                  Channels
-                </span>
-                <select
-                  value={options.channels}
-                  disabled={isProcessing}
-                  onChange={(e) => {
-                    setOptions((prev) => ({
-                      ...prev,
-                      channels: e.target.value as AudioChannelMode,
-                    }));
-                    resetResultsOnSettingChange();
-                  }}
-                  className="w-full min-h-[38px] rounded-[10px] bg-[#F3F2EF] border border-black/[0.06] px-3 text-[12.5px] text-[#111113]"
-                >
-                  <option value="original">Original</option>
-                  <option value="mono">Mono (1 ch)</option>
-                  <option value="stereo">Stereo (2 ch)</option>
-                </select>
-              </label>
-            </div>
+                  {/* Bitrate (only shown when lossy encoder supports it) */}
+                  {formatMeta.supportsBitrate ? (
+                    <label className="space-y-1.5 block">
+                      <span className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
+                        Bitrate
+                      </span>
+                      <select
+                        value={options.bitrateKbps}
+                        disabled={isProcessing}
+                        onChange={(e) => {
+                          setCompressionPreset(null);
+                          setOptions((prev) => ({
+                            ...prev,
+                            bitrateKbps: Number(e.target.value) as AudioBitrateKbps,
+                          }));
+                          resetResultsOnSettingChange();
+                        }}
+                        className="w-full min-h-[38px] rounded-[10px] bg-[#F3F2EF] border border-black/[0.06] px-3 font-mono text-[12.5px] text-[#111113]"
+                      >
+                        {AUDIO_BITRATES.map((b) => (
+                          <option key={b} value={b}>
+                            {b} kbps
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : (
+                    <div className="space-y-1.5">
+                      <span className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
+                        Compression
+                      </span>
+                      <div className="min-h-[38px] rounded-[10px] bg-[#FAF9F7] border border-black/[0.05] px-3 flex items-center text-[12.5px] text-[#5B5B63]">
+                        Lossless ({formatMeta.label} ignores bitrate)
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Sample rate */}
+                  <label className="space-y-1.5 block">
+                    <span className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
+                      Sample rate
+                    </span>
+                    <select
+                      value={options.sampleRate}
+                      disabled={isProcessing}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCompressionPreset(null);
+                        setOptions((prev) => ({
+                          ...prev,
+                          sampleRate: (val === 'original' ? 'original' : Number(val)) as AudioSampleRate,
+                        }));
+                        resetResultsOnSettingChange();
+                      }}
+                      className="w-full min-h-[38px] rounded-[10px] bg-[#F3F2EF] border border-black/[0.06] px-3 font-mono text-[12.5px] text-[#111113]"
+                    >
+                      {AUDIO_SAMPLE_RATES.map((sr) => (
+                        <option key={String(sr)} value={String(sr)}>
+                          {sr === 'original' ? 'Original' : `${sr.toLocaleString()} Hz`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  {/* Channels */}
+                  <label className="space-y-1.5 block">
+                    <span className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
+                      Channels
+                    </span>
+                    <select
+                      value={options.channels}
+                      disabled={isProcessing}
+                      onChange={(e) => {
+                        setCompressionPreset(null);
+                        setOptions((prev) => ({
+                          ...prev,
+                          channels: e.target.value as AudioChannelMode,
+                        }));
+                        resetResultsOnSettingChange();
+                      }}
+                      className="w-full min-h-[38px] rounded-[10px] bg-[#F3F2EF] border border-black/[0.06] px-3 text-[12.5px] text-[#111113]"
+                    >
+                      <option value="original">Original</option>
+                      <option value="mono">Mono (1 ch)</option>
+                      <option value="stereo">Stereo (2 ch)</option>
+                    </select>
+                  </label>
+                </div>
+              </>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[12.5px] text-[#5B5B63]">
+                    Select output formats to export from{' '}
+                    <strong className="text-[#111113]">{primaryJob?.file.name}</strong>.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={isProcessing}
+                    onClick={() =>
+                      setMultiFormats(AUDIO_OUTPUT_FORMATS.map((f) => f.id as AudioOutputFormat))
+                    }
+                    className="text-[12px] font-semibold text-[#0057FF] hover:text-[#0046D5] disabled:opacity-50"
+                  >
+                    Select all
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  {AUDIO_OUTPUT_FORMATS.map((fmt) => {
+                    const checked = multiFormats.includes(fmt.id as AudioOutputFormat);
+                    const entry = multiResults[fmt.id];
+                    return (
+                      <label
+                        key={fmt.id}
+                        className={[
+                          'rounded-[11px] border p-3 cursor-pointer transition-colors space-y-1.5',
+                          checked
+                            ? 'bg-[#EEF4FF]/70 border-[#0057FF]/40'
+                            : 'bg-[#FAF9F7] border-black/[0.06] hover:border-black/[0.15]',
+                        ].join(' ')}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={isProcessing}
+                              onChange={() => toggleMultiFormat(fmt.id as AudioOutputFormat)}
+                              className="w-4 h-4 rounded accent-[#0057FF]"
+                            />
+                            <span className="font-mono text-[13px] font-bold text-[#111113]">
+                              {fmt.label}
+                            </span>
+                          </span>
+                          <span className="font-mono text-[10.5px] text-[#76767F]">.{fmt.id}</span>
+                        </div>
+                        <p className="text-[11px] text-[#5B5B63]">
+                          {fmt.supportsBitrate ? `Lossy · ${options.bitrateKbps} kbps` : 'Lossless'} · {fmt.encoder}
+                        </p>
+                        {entry?.status === 'processing' && (
+                          <div className="space-y-1 pt-1">
+                            <p className="text-[11px] text-[#0057FF] font-mono tabular-nums">
+                              {entry.phase ? PHASE_LABELS[entry.phase] : 'Working'}
+                              {entry.progress !== null ? ` · ${entry.progress}%` : '…'}
+                            </p>
+                            <div className="h-1 rounded-full bg-white overflow-hidden">
+                              <div
+                                className={`h-full bg-[#0057FF] rounded-full ${entry.progress === null ? 'w-2/5 animate-pulse' : 'transition-all duration-200'}`}
+                                style={entry.progress !== null ? { width: `${Math.max(4, entry.progress)}%` } : undefined}
+                              />
+                            </div>
+                          </div>
+                        )}
+                        {entry?.status === 'completed' && entry.result && (
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-black/[0.06]">
+                            <span className="font-mono text-[11px] font-semibold text-[#15803D] tabular-nums">
+                              {formatBytes(entry.result.size)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                downloadBlob(entry.result!.blob, entry.result!.filename);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-[6px] bg-[#111113] text-white text-[11px] font-semibold hover:bg-[#0057FF]"
+                            >
+                              <Download size={11} />
+                              <span>Save</span>
+                            </button>
+                          </div>
+                        )}
+                        {entry?.status === 'failed' && (
+                          <p className="text-[11px] text-[#B91C1C] leading-snug pt-1">
+                            {entry.error || 'Export failed'}
+                          </p>
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <label className="space-y-1 block">
+                    <span className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
+                      Lossy bitrate (MP3/OGG)
+                    </span>
+                    <select
+                      value={options.bitrateKbps}
+                      disabled={isProcessing}
+                      onChange={(e) =>
+                        setOptions((prev) => ({
+                          ...prev,
+                          bitrateKbps: Number(e.target.value) as AudioBitrateKbps,
+                        }))
+                      }
+                      className="w-full min-h-[36px] rounded-[9px] bg-[#F3F2EF] border border-black/[0.06] px-2.5 font-mono text-[12px] text-[#111113]"
+                    >
+                      {AUDIO_BITRATES.map((b) => (
+                        <option key={b} value={b}>
+                          {b} kbps
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1 block">
+                    <span className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
+                      Sample rate
+                    </span>
+                    <select
+                      value={options.sampleRate}
+                      disabled={isProcessing}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setOptions((prev) => ({
+                          ...prev,
+                          sampleRate: (val === 'original' ? 'original' : Number(val)) as AudioSampleRate,
+                        }));
+                      }}
+                      className="w-full min-h-[36px] rounded-[9px] bg-[#F3F2EF] border border-black/[0.06] px-2.5 font-mono text-[12px] text-[#111113]"
+                    >
+                      {AUDIO_SAMPLE_RATES.map((sr) => (
+                        <option key={String(sr)} value={String(sr)}>
+                          {sr === 'original' ? 'Original' : `${sr.toLocaleString()} Hz`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1 block">
+                    <span className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
+                      Channels
+                    </span>
+                    <select
+                      value={options.channels}
+                      disabled={isProcessing}
+                      onChange={(e) =>
+                        setOptions((prev) => ({
+                          ...prev,
+                          channels: e.target.value as AudioChannelMode,
+                        }))
+                      }
+                      className="w-full min-h-[36px] rounded-[9px] bg-[#F3F2EF] border border-black/[0.06] px-2.5 text-[12px] text-[#111113]"
+                    >
+                      <option value="original">Original</option>
+                      <option value="mono">Mono (1 ch)</option>
+                      <option value="stereo">Stereo (2 ch)</option>
+                    </select>
+                  </label>
+                </div>
+
+                <p className="text-[11.5px] text-[#76767F] flex items-start gap-1.5">
+                  <Info size={13} className="shrink-0 mt-0.5" />
+                  <span>
+                    Formats export sequentially using the single shared FFmpeg.wasm worker to keep browser memory stable. A failed format does not stop the remaining exports.
+                  </span>
+                </p>
+              </div>
+            )}
 
             {memoryWarning && (
               <div className="flex items-start gap-2 rounded-[10px] bg-[#FFFBEB] border border-[#FDE68A] px-3.5 py-2.5 text-[12.5px] text-[#92400E]">
@@ -661,10 +1177,22 @@ export const AudioConverterPage: React.FC<AudioConverterPageProps> = ({
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-black/[0.05]">
-              <p className="text-[12px] text-[#76767F]">
-                Target: <strong className="text-[#111113] font-mono">{formatMeta.label}</strong> ({formatMeta.encoder})
-                {formatMeta.supportsBitrate ? ` · ${options.bitrateKbps} kbps` : ' · Lossless'}
-              </p>
+              {activeExportMode === 'multi' ? (
+                <p className="text-[12px] text-[#76767F]">
+                  Selected:{' '}
+                  <strong className="text-[#111113] font-mono">
+                    {multiFormats.length > 0
+                      ? multiFormats.map((f) => f.toUpperCase()).join(', ')
+                      : 'None'}
+                  </strong>{' '}
+                  · Sequential export
+                </p>
+              ) : (
+                <p className="text-[12px] text-[#76767F]">
+                  Target: <strong className="text-[#111113] font-mono">{formatMeta.label}</strong> ({formatMeta.encoder})
+                  {formatMeta.supportsBitrate ? ` · ${options.bitrateKbps} kbps` : ' · Lossless'}
+                </p>
+              )}
               <div className="flex items-center gap-2">
                 {isProcessing && (
                   <button
@@ -676,23 +1204,43 @@ export const AudioConverterPage: React.FC<AudioConverterPageProps> = ({
                     <span>Cancel</span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  disabled={isProcessing || waitingIds.length === 0}
-                  onClick={() => void runConversion(waitingIds)}
-                  className="press-scale inline-flex items-center gap-2 px-5 min-h-[40px] rounded-[10px] bg-[#0057FF] text-white text-[13px] font-semibold hover:bg-[#0046D5] shadow-[0_2px_8px_rgba(0,87,255,0.22)] disabled:opacity-50"
-                >
-                  {isProcessing ? (
-                    <>
-                      <Loader2 size={14} className="animate-spin" />
-                      <span>Converting...</span>
-                    </>
-                  ) : (
-                    <span>
-                      Convert {waitingIds.length > 1 ? `all (${waitingIds.length})` : `to ${formatMeta.label}`}
-                    </span>
-                  )}
-                </button>
+                {activeExportMode === 'multi' ? (
+                  <button
+                    type="button"
+                    disabled={isProcessing || !primaryJob || multiFormats.length === 0}
+                    onClick={() => primaryJob && void runMultiExport(primaryJob)}
+                    className="press-scale inline-flex items-center gap-2 px-5 min-h-[40px] rounded-[10px] bg-[#0057FF] text-white text-[13px] font-semibold hover:bg-[#0046D5] shadow-[0_2px_8px_rgba(0,87,255,0.22)] disabled:opacity-50"
+                  >
+                    {isProcessing ? (
+                      <>
+                        <Loader2 size={14} className="animate-spin" />
+                        <span>Exporting...</span>
+                      </>
+                    ) : (
+                      <span>
+                        Export {multiFormats.length} format{multiFormats.length === 1 ? '' : 's'}
+                      </span>
+                    )}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isProcessing || waitingIds.length === 0}
+                    onClick={() => void runConversion(waitingIds)}
+                    className="press-scale inline-flex items-center gap-2 px-5 min-h-[40px] rounded-[10px] bg-[#0057FF] text-white text-[13px] font-semibold hover:bg-[#0046D5] shadow-[0_2px_8px_rgba(0,87,255,0.22)] disabled:opacity-50"
+                  >
+                    {isProcessing ? (
+                      <>
+                        <Loader2 size={14} className="animate-spin" />
+                        <span>Converting...</span>
+                      </>
+                    ) : (
+                      <span>
+                        Convert {waitingIds.length > 1 ? `all (${waitingIds.length})` : `to ${formatMeta.label}`}
+                      </span>
+                    )}
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -786,8 +1334,8 @@ export const AudioConverterPage: React.FC<AudioConverterPageProps> = ({
                   )}
                 </div>
 
-                {job.status === 'completed' && job.result && (
-                  <div className="border-t border-black/[0.06] bg-[#F4FBF6]/75 px-4 sm:px-5 py-3.5 space-y-2.5">
+                {activeExportMode === 'single' && job.status === 'completed' && job.result && (
+                  <div className="border-t border-black/[0.06] bg-[#FAF9F7] px-4 sm:px-5 py-3.5 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <CheckCircle2 size={16} className="text-[#16A34A] shrink-0" />
@@ -809,6 +1357,17 @@ export const AudioConverterPage: React.FC<AudioConverterPageProps> = ({
                         <span>Download</span>
                       </button>
                     </div>
+                    <CompressionComparison
+                      compact
+                      originalFilename={job.file.name}
+                      originalFormat={job.inputFormat.toUpperCase()}
+                      originalSize={job.file.size}
+                      outputFilename={job.result.filename}
+                      outputFormat={job.result.format}
+                      outputSize={job.result.size}
+                      qualityLabel={currentQualityLabel}
+                      onDownloadOriginal={() => downloadBlob(job.file, job.file.name)}
+                    />
                     <CompactAudioPlayer src={job.result.url} label={job.result.filename} />
                   </div>
                 )}

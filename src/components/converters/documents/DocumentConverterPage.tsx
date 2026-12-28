@@ -16,6 +16,12 @@ import {
 import { DropZone } from '../../DropZone';
 import { FileFormatIcon } from '../../FileFormatIcon';
 import { FileRecognitionEvent } from '../../FileRecognitionOverlay';
+import { SmartAssistantCard } from '../../SmartAssistantCard';
+import {
+  DocumentAssistantPatch,
+  getDocumentGoals,
+  getDocumentRecommendation,
+} from '../../../services/smartAssistant/index';
 import {
   DOCUMENT_ACCEPT,
   DOCUMENT_FORMAT_LABELS,
@@ -62,6 +68,7 @@ interface DocumentConverterPageProps {
   onAddHistory: (entry: Omit<HistoryEntry, 'id' | 'convertedAt'>) => void;
   onNotify: (type: ToastMessage['type'], title: string, description?: string) => void;
   onFileDetected?: (event: Omit<FileRecognitionEvent, 'id'>) => void;
+  onOpenPdfOptimizer?: (file: File) => void;
   hideHeading?: boolean;
 }
 
@@ -79,6 +86,7 @@ export const DocumentConverterPage: React.FC<DocumentConverterPageProps> = ({
   onAddHistory,
   onNotify,
   onFileDetected,
+  onOpenPdfOptimizer,
   hideHeading = false,
 }) => {
   const [jobs, setJobs] = useState<DocJob[]>([]);
@@ -87,6 +95,12 @@ export const DocumentConverterPage: React.FC<DocumentConverterPageProps> = ({
   const [isZipping, setIsZipping] = useState(false);
   const [pdfScale, setPdfScale] = useState<number>(2);
   const [pdfQuality, setPdfQuality] = useState<number>(0.9);
+  const [assistantGoal, setAssistantGoal] = useState<string>('share');
+  const [exportMode, setExportMode] = useState<'single' | 'multi'>('single');
+  const [multiTargets, setMultiTargets] = useState<DocumentOutputFormat[]>([]);
+  const [multiResults, setMultiResults] = useState<
+    Record<string, { status: JobStatus; progress: number; results: DocumentConversionResult[]; error?: string } | undefined>
+  >({});
   const trackedUrlsRef = useRef<Set<string>>(new Set());
   const addMoreRef = useRef<HTMLInputElement | null>(null);
   const {
@@ -153,6 +167,16 @@ export const DocumentConverterPage: React.FC<DocumentConverterPageProps> = ({
     }
 
     if (valid.length === 0) return;
+
+    if (jobs.length === 0 && valid.length === 1) {
+      const targets = getSupportedDocumentTargets(valid[0].inputFormat);
+      setMultiTargets(targets);
+      setMultiResults({});
+      setExportMode('single');
+      setAssistantGoal(targets.includes('pdf') ? 'to-pdf' : 'share');
+    } else if (jobs.length + valid.length > 1) {
+      setExportMode('single');
+    }
 
     setJobs((prev) => [...prev, ...valid]);
     if (onFileDetected) {
@@ -235,9 +259,84 @@ export const DocumentConverterPage: React.FC<DocumentConverterPageProps> = ({
         trackedUrlsRef.current.delete(r.url);
       })
     );
+    Object.values(multiResults).forEach((entry) => {
+      entry?.results.forEach((r) => {
+        safeRevokeUrl(r.url);
+        trackedUrlsRef.current.delete(r.url);
+      });
+    });
     setJobs([]);
+    setMultiResults({});
+    setMultiTargets([]);
+    setExportMode('single');
     setUploadError(null);
     resetHighlight();
+  };
+
+  const runDocMultiExport = async () => {
+    const primary = jobs[0];
+    if (!primary || isProcessing || multiTargets.length === 0) return;
+    setIsProcessing(true);
+    let succeeded = 0;
+
+    try {
+      for (const fmt of multiTargets) {
+        const prev = multiResults[fmt];
+        prev?.results.forEach((r) => {
+          safeRevokeUrl(r.url);
+          trackedUrlsRef.current.delete(r.url);
+        });
+        setMultiResults((p) => ({
+          ...p,
+          [fmt]: { status: 'processing', progress: 10, results: [] },
+        }));
+        try {
+          const results = await convertDocumentFile(primary.file, {
+            targetFormat: fmt,
+            pdfScale,
+            pdfQuality,
+            onProgress: (pct) => {
+              setMultiResults((p) => ({
+                ...p,
+                [fmt]: { status: 'processing', progress: pct, results: [] },
+              }));
+            },
+          });
+          results.forEach((r) => trackedUrlsRef.current.add(r.url));
+          setMultiResults((p) => ({
+            ...p,
+            [fmt]: { status: 'completed', progress: 100, results },
+          }));
+          onAddHistory({
+            originalName: primary.file.name,
+            sourceFormat: primary.inputFormat.toUpperCase(),
+            targetFormat: fmt.toUpperCase(),
+            status: 'completed',
+            originalSize: primary.file.size,
+            resultSize: results.reduce((sum, r) => sum + r.size, 0),
+            tool: 'Document Multi-Export',
+            settings: { route: 'documents', documentTargetFormat: fmt },
+          });
+          succeeded += 1;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Conversion failed.';
+          setMultiResults((p) => ({
+            ...p,
+            [fmt]: { status: 'failed', progress: 0, results: [], error: msg },
+          }));
+        }
+      }
+      if (succeeded > 0) {
+        onNotify(
+          'success',
+          'Multi-format export ready',
+          `Generated ${succeeded} of ${multiTargets.length} selected format${multiTargets.length === 1 ? '' : 's'}.`
+        );
+        triggerScroll();
+      }
+    } finally {
+      setIsProcessing(false);
+    }
   };
 
   const runConversion = async (targetIds: string[]) => {
@@ -339,7 +438,25 @@ export const DocumentConverterPage: React.FC<DocumentConverterPageProps> = ({
     }
   };
 
-  const allCompletedResults = jobs.flatMap((j) => j.results);
+  const primaryDoc = jobs.length === 1 ? jobs[0] : null;
+  const primaryDocTargets = primaryDoc ? getSupportedDocumentTargets(primaryDoc.inputFormat) : [];
+  const docGoals = primaryDoc ? getDocumentGoals(primaryDoc.inputFormat) : [];
+  const safeDocGoal = docGoals.some((g) => g.id === assistantGoal)
+    ? assistantGoal
+    : docGoals[0]?.id || 'share';
+  const docRec = primaryDoc
+    ? getDocumentRecommendation(
+        primaryDoc.inputFormat,
+        primaryDoc.file.size,
+        safeDocGoal,
+        primaryDoc.pageCount
+      )
+    : null;
+  const multiCompletedResults = multiTargets.flatMap((fmt) => multiResults[fmt]?.results || []);
+  const allCompletedResults =
+    exportMode === 'multi' && primaryDoc
+      ? multiCompletedResults
+      : jobs.flatMap((j) => j.results);
   const waitingIds = jobs.filter((j) => j.status === 'waiting' || j.status === 'failed').map((j) => j.id);
   const hasPdfToImageJob = jobs.some((j) => j.inputFormat === 'pdf');
 
@@ -498,25 +615,196 @@ export const DocumentConverterPage: React.FC<DocumentConverterPageProps> = ({
                 <Trash2 size={14} />
                 <span>Clear</span>
               </button>
-              <button
-                type="button"
-                disabled={isProcessing || waitingIds.length === 0}
-                onClick={() => void runConversion(waitingIds)}
-                className="press-scale inline-flex items-center gap-2 px-4 min-h-[38px] rounded-[9px] bg-[#0057FF] text-white text-[13px] font-semibold hover:bg-[#0046D5] shadow-[0_2px_8px_rgba(0,87,255,0.22)] disabled:opacity-50"
-              >
-                {isProcessing ? (
-                  <>
-                    <Loader2 size={14} className="animate-spin" />
-                    <span>Converting...</span>
-                  </>
-                ) : (
-                  <span>
-                    Convert {waitingIds.length > 1 ? `all (${waitingIds.length})` : 'document'}
-                  </span>
-                )}
-              </button>
+              {primaryDoc && primaryDocTargets.length >= 2 && (
+                <div className="inline-flex items-center gap-0.5 p-0.5 rounded-[9px] bg-[#F3F2EF] text-[12px]">
+                  <button
+                    type="button"
+                    disabled={isProcessing}
+                    onClick={() => setExportMode('single')}
+                    className={`px-2.5 py-1.5 rounded-[7px] font-medium transition-colors ${
+                      exportMode === 'single'
+                        ? 'bg-white text-[#111113] shadow-control'
+                        : 'text-[#5B5B63] hover:text-[#111113]'
+                    }`}
+                  >
+                    Single
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isProcessing}
+                    onClick={() => setExportMode('multi')}
+                    className={`px-2.5 py-1.5 rounded-[7px] font-medium transition-colors ${
+                      exportMode === 'multi'
+                        ? 'bg-white text-[#111113] shadow-control'
+                        : 'text-[#5B5B63] hover:text-[#111113]'
+                    }`}
+                  >
+                    Multiple formats
+                  </button>
+                </div>
+              )}
+              {exportMode === 'single' && (
+                <button
+                  type="button"
+                  disabled={isProcessing || waitingIds.length === 0}
+                  onClick={() => void runConversion(waitingIds)}
+                  className="press-scale inline-flex items-center gap-2 px-4 min-h-[38px] rounded-[9px] bg-[#0057FF] text-white text-[13px] font-semibold hover:bg-[#0046D5] shadow-[0_2px_8px_rgba(0,87,255,0.22)] disabled:opacity-50"
+                >
+                  {isProcessing ? (
+                    <>
+                      <Loader2 size={14} className="animate-spin" />
+                      <span>Converting...</span>
+                    </>
+                  ) : (
+                    <span>
+                      Convert {waitingIds.length > 1 ? `all (${waitingIds.length})` : 'document'}
+                    </span>
+                  )}
+                </button>
+              )}
             </div>
           </div>
+
+          {primaryDoc && docRec && (
+            <SmartAssistantCard<DocumentAssistantPatch>
+              goals={docGoals}
+              selectedGoal={safeDocGoal}
+              onSelectGoal={setAssistantGoal}
+              recommendation={docRec}
+              isApplied={
+                docRec.actionKind === 'apply' &&
+                docRec.patch?.targetFormat === primaryDoc.targetFormat &&
+                exportMode === 'single'
+              }
+              onUseRecommendation={(rec) => {
+                if (rec.actionKind === 'multi-export') {
+                  setMultiTargets(primaryDocTargets);
+                  setExportMode('multi');
+                  return;
+                }
+                if (rec.actionKind === 'optimize-pdf' && onOpenPdfOptimizer) {
+                  onOpenPdfOptimizer(primaryDoc.file);
+                  return;
+                }
+                if (rec.patch?.targetFormat) {
+                  setExportMode('single');
+                  updateJobTarget(primaryDoc.id, rec.patch.targetFormat);
+                }
+              }}
+            />
+          )}
+
+          {primaryDoc && exportMode === 'multi' && primaryDocTargets.length >= 2 && (
+            <div className="rounded-[16px] bg-white shadow-surface p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-[13.5px] font-semibold text-[#111113]">
+                    Export {primaryDoc.file.name} to multiple formats
+                  </p>
+                  <p className="text-[12px] text-[#5B5B63]">
+                    Runs sequentially inside your browser. Download individually or as one ZIP archive.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isProcessing}
+                  onClick={() =>
+                    setMultiTargets(
+                      multiTargets.length === primaryDocTargets.length ? [] : primaryDocTargets
+                    )
+                  }
+                  className="px-2.5 py-1 rounded-[7px] bg-[#EEF4FF] text-[#0057FF] text-[11.5px] font-semibold hover:bg-[#0057FF] hover:text-white transition-colors"
+                >
+                  {multiTargets.length === primaryDocTargets.length
+                    ? 'Clear selection'
+                    : `Select all (${primaryDocTargets.length})`}
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                {primaryDocTargets.map((fmt) => {
+                  const selected = multiTargets.includes(fmt);
+                  const row = multiResults[fmt];
+                  const rowBytes = row?.results.reduce((s, r) => s + r.size, 0) || 0;
+                  return (
+                    <div
+                      key={fmt}
+                      className={`rounded-[12px] border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 transition-colors ${
+                        selected ? 'bg-[#F8FAFF] border-[#0057FF]/35' : 'bg-white border-black/[0.08]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        disabled={isProcessing}
+                        onClick={() => {
+                          setMultiTargets((prev) =>
+                            prev.includes(fmt) ? prev.filter((x) => x !== fmt) : [...prev, fmt]
+                          );
+                        }}
+                        className="flex items-center gap-2.5 text-left flex-1 min-w-0"
+                        aria-pressed={selected}
+                      >
+                        <span
+                          className={`w-[18px] h-[18px] rounded-[5px] flex items-center justify-center text-[11px] font-bold shrink-0 ${
+                            selected ? 'bg-[#0057FF] text-white' : 'border border-black/[0.2] bg-white'
+                          }`}
+                        >
+                          {selected ? '✓' : ''}
+                        </span>
+                        <span className="font-mono text-[12.5px] font-semibold text-[#111113]">
+                          {DOCUMENT_FORMAT_LABELS[fmt] || fmt.toUpperCase()}
+                        </span>
+                        <span className="font-mono text-[11px] text-[#76767F]">.{fmt}</span>
+                      </button>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {row?.status === 'processing' && (
+                          <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[#0057FF]">
+                            <Loader2 size={12} className="animate-spin" />
+                            {row.progress}%
+                          </span>
+                        )}
+                        {row?.status === 'completed' && row.results.length > 0 && (
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-[11.5px] text-[#15803D] font-semibold tabular-nums">
+                              {formatBytes(rowBytes)}
+                              {row.results.length > 1 ? ` (${row.results.length} files)` : ''}
+                            </span>
+                            {row.results.length === 1 && (
+                              <button
+                                type="button"
+                                onClick={() => downloadBlob(row.results[0].blob, row.results[0].filename)}
+                                className="press-scale inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-[#0057FF] text-white text-[11px] font-semibold"
+                              >
+                                <Download size={11.5} />
+                                <span>Save</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {row?.status === 'failed' && (
+                          <span className="text-[11px] font-medium text-[#C62828]" title={row.error}>
+                            Failed
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                disabled={isProcessing || multiTargets.length === 0}
+                onClick={() => void runDocMultiExport()}
+                className="press-scale w-full min-h-[42px] rounded-[10px] bg-[#0057FF] text-white text-[13.5px] font-semibold hover:bg-[#0046D5] disabled:opacity-50"
+              >
+                {isProcessing
+                  ? 'Exporting formats...'
+                  : `Export ${multiTargets.length} ${multiTargets.length === 1 ? 'format' : 'formats'}`}
+              </button>
+            </div>
+          )}
 
           {hasPdfToImageJob && (
             <div className="flex flex-wrap items-center gap-4 rounded-[12px] bg-[#FAF9F7] border border-black/[0.06] px-4 py-3 text-[12.5px]">

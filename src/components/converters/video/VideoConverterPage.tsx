@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Download,
+  FileArchive,
   Film,
   Info,
   Loader2,
@@ -15,7 +16,16 @@ import {
 import { DropZone } from '../../DropZone';
 import { FileFormatIcon } from '../../FileFormatIcon';
 import { FileRecognitionEvent } from '../../FileRecognitionOverlay';
+import { SmartAssistantCard } from '../../SmartAssistantCard';
+import { CompressionComparison } from '../../CompressionComparison';
+import { CompactAudioPlayer } from '../audio/CompactAudioPlayer';
 import { CompactVideoPlayer } from './CompactVideoPlayer';
+import {
+  SmartAssistantRecommendation,
+  VIDEO_GOALS,
+  VideoAssistantPatch,
+  getVideoRecommendation,
+} from '../../../services/smartAssistant/index';
 import {
   VIDEO_ACCEPT,
   VIDEO_OUTPUT_FORMATS,
@@ -31,6 +41,7 @@ import {
   VideoResolutionPreset,
   convertVideoFile,
   detectVideoInputFormat,
+  extractAudioFromVideo,
   getResolutionMaxHeight,
   getVideoFormatMeta,
 } from '../../../services/videoConverter/index';
@@ -41,14 +52,15 @@ import {
   probeFileWithFFmpeg,
 } from '../../../services/mediaEngine/ffmpegService';
 import { formatDuration, probeVideoNative } from '../../../services/mediaEngine/mediaProbe';
-import { downloadBlob } from '../../../services/conversionManager';
+import { downloadArtifactsAsZip, downloadBlob } from '../../../services/conversionManager';
 import {
+  ConversionResultArtifact,
   HistoryEntry,
   JobStatus,
   RouteLaunchIntent,
   ToastMessage,
 } from '../../../types/conversion';
-import { formatBytes, safeRevokeUrl } from '../../../utils/fileUtils';
+import { createId, formatBytes, safeRevokeUrl } from '../../../utils/fileUtils';
 import { buildRecognitionEvent } from '../../../utils/recognition';
 import { useScrollToDownload } from '../../../hooks/useScrollToDownload';
 import { EASE_OUT_EXPO } from '../../../utils/motion';
@@ -91,6 +103,28 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<VideoConversionResult | null>(null);
+  const [lastResultLabel, setLastResultLabel] = useState<string>('');
+
+  const [assistantGoal, setAssistantGoal] = useState<string>('compatibility');
+  const [assistantAppliedKey, setAssistantAppliedKey] = useState<string | null>(null);
+  const [exportMode, setExportMode] = useState<'single' | 'multi'>('single');
+  const [multiFormats, setMultiFormats] = useState<VideoOutputFormat[]>(['mp4', 'webm']);
+  const [multiResults, setMultiResults] = useState<
+    Record<
+      string,
+      | {
+          status: JobStatus;
+          phase?: MediaEnginePhase;
+          phaseDetail?: string;
+          progress: number | null;
+          result?: VideoConversionResult;
+          error?: string;
+        }
+      | undefined
+    >
+  >({});
+  const [isMultiRunning, setIsMultiRunning] = useState(false);
+  const [isZipping, setIsZipping] = useState(false);
 
   const [options, setOptions] = useState<VideoConversionOptions>({
     outputFormat: 'mp4',
@@ -122,6 +156,18 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
     };
   }, []);
 
+  const clearMultiResults = () => {
+    setMultiResults((prev) => {
+      Object.values(prev).forEach((entry) => {
+        if (entry?.result?.url) {
+          safeRevokeUrl(entry.result.url);
+          trackedUrlsRef.current.delete(entry.result.url);
+        }
+      });
+      return {};
+    });
+  };
+
   const clearCurrentFile = () => {
     abortRef.current?.abort();
     if (previewUrl) {
@@ -132,6 +178,7 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
       safeRevokeUrl(result.url);
       trackedUrlsRef.current.delete(result.url);
     }
+    clearMultiResults();
     setFile(null);
     setInputFormat(null);
     setPreviewUrl(null);
@@ -142,16 +189,21 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
     setProgress(null);
     setError(null);
     setResult(null);
+    setLastResultLabel('');
+    setExportMode('single');
+    setAssistantAppliedKey(null);
     setUploadError(null);
     resetHighlight();
   };
 
   const resetResultOnly = () => {
+    setAssistantAppliedKey(null);
     if (result?.url) {
       safeRevokeUrl(result.url);
       trackedUrlsRef.current.delete(result.url);
     }
     setResult(null);
+    setLastResultLabel('');
     setStatus('waiting');
     setError(null);
     setProgress(null);
@@ -183,6 +235,7 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
       safeRevokeUrl(result.url);
       trackedUrlsRef.current.delete(result.url);
     }
+    clearMultiResults();
 
     const url = URL.createObjectURL(candidate);
     trackedUrlsRef.current.add(url);
@@ -192,6 +245,9 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
     setPreviewUrl(url);
     setMetadata({ format: detected.toUpperCase(), playable: true });
     setResult(null);
+    setLastResultLabel('');
+    setExportMode('single');
+    setAssistantAppliedKey(null);
     setStatus('waiting');
     setError(null);
     setProgress(null);
@@ -304,6 +360,17 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
 
       trackedUrlsRef.current.add(output.url);
       setResult(output);
+      setLastResultLabel(
+        options.outputFormat === 'gif'
+          ? `GIF · ${options.gifWidth} px · ${options.gifFps} FPS`
+          : `${options.outputFormat.toUpperCase()} · ${
+              options.quality === 'high'
+                ? 'Maximum Quality'
+                : options.quality === 'smaller'
+                ? 'Smallest File'
+                : 'Balanced'
+            } · ${options.resolution === 'original' ? 'Original res' : options.resolution}`
+      );
       setStatus('completed');
       setPhase('idle');
       setProgress(100);
@@ -353,7 +420,252 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
     }
   };
 
+  const handleExtractAudio = async () => {
+    if (!file || !inputFormat || status === 'processing' || isMultiRunning) return;
+    if (isMediaEngineBusy()) {
+      onNotify(
+        'warning',
+        'Media engine busy',
+        'Another audio or video conversion is already running. Wait or cancel it first.'
+      );
+      return;
+    }
+
+    setExportMode('single');
+    resetResultOnly();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setStatus('processing');
+    setPhase('loading-engine');
+    setPhaseDetail('Loading local FFmpeg.wasm engine…');
+    setProgress(null);
+
+    try {
+      const output = await extractAudioFromVideo(file, {
+        sourceDurationSec: metadata?.durationSec,
+        signal: controller.signal,
+        onPhase: (nextPhase, detail) => {
+          setPhase(nextPhase);
+          if (detail) setPhaseDetail(detail);
+        },
+        onProgress: (pct) => setProgress(pct),
+      });
+
+      trackedUrlsRef.current.add(output.url);
+      setResult(output);
+      setLastResultLabel('Extracted MP3 · 192 kbps');
+      setStatus('completed');
+      setPhase('idle');
+      setProgress(100);
+
+      onAddHistory({
+        originalName: file.name,
+        sourceFormat: inputFormat.toUpperCase(),
+        targetFormat: 'MP3',
+        status: 'completed',
+        originalSize: file.size,
+        resultSize: output.size,
+        tool: 'Video Converter',
+        settings: {
+          route: 'video',
+        },
+      });
+
+      onNotify('success', 'Audio extracted', `${output.filename} is ready to play and download.`);
+      triggerScroll();
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Audio extraction failed. This clip may not contain an audio track.';
+      setError(msg);
+      setStatus('failed');
+      setPhase('idle');
+      setProgress(null);
+    } finally {
+      abortRef.current = null;
+    }
+  };
+
+  const runMultiExport = async () => {
+    if (!file || !inputFormat || isMultiRunning || status === 'processing' || multiFormats.length === 0) {
+      return;
+    }
+    if (isMediaEngineBusy()) {
+      onNotify(
+        'warning',
+        'Media engine busy',
+        'Another audio or video conversion is already running. Wait or cancel it first.'
+      );
+      return;
+    }
+
+    clearMultiResults();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setIsMultiRunning(true);
+    let succeeded = 0;
+
+    try {
+      for (const fmt of multiFormats) {
+        if (controller.signal.aborted) break;
+        setMultiResults((prev) => ({
+          ...prev,
+          [fmt]: {
+            status: 'processing',
+            phase: 'loading-engine',
+            phaseDetail: 'Preparing local media engine…',
+            progress: null,
+          },
+        }));
+
+        try {
+          const output = await convertVideoFile(
+            file,
+            { ...options, outputFormat: fmt },
+            {
+              sourceDurationSec: metadata?.durationSec,
+              sourceHeight: metadata?.height,
+              signal: controller.signal,
+              onPhase: (nextPhase, detail) => {
+                setMultiResults((prev) => ({
+                  ...prev,
+                  [fmt]: {
+                    ...(prev[fmt] ?? { status: 'processing', progress: null }),
+                    phase: nextPhase,
+                    phaseDetail: detail,
+                  },
+                }));
+              },
+              onProgress: (pct) => {
+                setMultiResults((prev) => ({
+                  ...prev,
+                  [fmt]: {
+                    ...(prev[fmt] ?? { status: 'processing', progress: null }),
+                    progress: pct,
+                  },
+                }));
+              },
+            }
+          );
+
+          trackedUrlsRef.current.add(output.url);
+          setMultiResults((prev) => ({
+            ...prev,
+            [fmt]: { status: 'completed', phase: 'idle', progress: 100, result: output },
+          }));
+
+          onAddHistory({
+            originalName: file.name,
+            sourceFormat: inputFormat.toUpperCase(),
+            targetFormat: output.format,
+            status: 'completed',
+            originalSize: file.size,
+            resultSize: output.size,
+            tool: 'Video Converter',
+            settings: {
+              route: 'video',
+              videoTargetFormat: fmt,
+            },
+          });
+          succeeded += 1;
+        } catch (err) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Export failed. Your original file has not been modified.';
+          setMultiResults((prev) => ({
+            ...prev,
+            [fmt]: { status: 'failed', phase: 'idle', progress: null, error: msg },
+          }));
+        }
+      }
+
+      if (succeeded > 0 && !controller.signal.aborted) {
+        onNotify(
+          'success',
+          `${succeeded} format${succeeded === 1 ? '' : 's'} exported`,
+          'Ready to download individually or as a ZIP archive.'
+        );
+        triggerScroll();
+      }
+    } finally {
+      abortRef.current = null;
+      setIsMultiRunning(false);
+    }
+  };
+
+  const completedMultiResults = multiFormats
+    .map((f) => multiResults[f]?.result)
+    .filter((r): r is VideoConversionResult => Boolean(r));
+
+  const handleDownloadMultiZip = async () => {
+    if (completedMultiResults.length < 2 || isZipping) return;
+    setIsZipping(true);
+    try {
+      const artifacts: ConversionResultArtifact[] = completedMultiResults.map((r) => ({
+        id: createId('vidzip'),
+        filename: r.filename,
+        blob: r.blob,
+        url: r.url,
+        size: r.size,
+        mimeType: r.mimeType,
+        format: r.format,
+      }));
+      const zip = await downloadArtifactsAsZip(artifacts, 'convertly_video.zip');
+      safeRevokeUrl(zip.url);
+    } catch {
+      onNotify('error', 'ZIP export failed', 'Please download the converted files individually.');
+    } finally {
+      setIsZipping(false);
+    }
+  };
+
+  const toggleMultiFormat = (fmt: VideoOutputFormat) => {
+    setMultiFormats((prev) =>
+      prev.includes(fmt) ? prev.filter((f) => f !== fmt) : [...prev, fmt]
+    );
+  };
+
+  const assistantRecommendation =
+    file && inputFormat
+      ? getVideoRecommendation(inputFormat, file.size, assistantGoal, metadata ?? undefined)
+      : null;
+
+  const handleUseAssistantRecommendation = (
+    rec: SmartAssistantRecommendation<VideoAssistantPatch>
+  ) => {
+    if (rec.actionKind === 'multi-export') {
+      setExportMode('multi');
+      setAssistantAppliedKey(`${assistantGoal}:multi`);
+      return;
+    }
+    if (rec.actionKind === 'extract-audio') {
+      setAssistantAppliedKey(`${assistantGoal}:mp3`);
+      void handleExtractAudio();
+      return;
+    }
+    if (rec.patch) {
+      setExportMode('single');
+      setOptions((prev) => ({
+        ...prev,
+        outputFormat: rec.patch!.outputFormat,
+        ...(rec.patch!.resolution !== undefined ? { resolution: rec.patch!.resolution } : {}),
+        ...(rec.patch!.quality !== undefined ? { quality: rec.patch!.quality } : {}),
+        ...(rec.patch!.audioMode !== undefined ? { audioMode: rec.patch!.audioMode } : {}),
+        ...(rec.patch!.gifDurationSec !== undefined
+          ? { gifDurationSec: rec.patch!.gifDurationSec }
+          : {}),
+        ...(rec.patch!.gifWidth !== undefined ? { gifWidth: rec.patch!.gifWidth } : {}),
+        ...(rec.patch!.gifFps !== undefined ? { gifFps: rec.patch!.gifFps } : {}),
+      }));
+      resetResultOnly();
+      setAssistantAppliedKey(`${assistantGoal}:${rec.outputFormat}`);
+    }
+  };
+
   const formatMeta = getVideoFormatMeta(options.outputFormat);
+  const isBusy = status === 'processing' || isMultiRunning;
   const selectedMaxH = getResolutionMaxHeight(options.resolution);
   const wouldUpscale =
     options.outputFormat !== 'gif' &&
@@ -432,7 +744,21 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-5 gap-6 items-start">
+        <div className="space-y-5">
+          {assistantRecommendation && (
+            <SmartAssistantCard<VideoAssistantPatch>
+              goals={VIDEO_GOALS}
+              selectedGoal={assistantGoal}
+              onSelectGoal={setAssistantGoal}
+              recommendation={assistantRecommendation}
+              isApplied={
+                assistantAppliedKey === `${assistantGoal}:${assistantRecommendation.outputFormat}`
+              }
+              onUseRecommendation={handleUseAssistantRecommendation}
+            />
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-5 gap-6 items-start">
           {/* Left column: Preview & file info */}
           <div className="lg:col-span-3 space-y-4">
             <div className="rounded-[16px] bg-white shadow-surface p-4 sm:p-5 space-y-4">
@@ -528,44 +854,174 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
           {/* Right column: Settings & action */}
           <div className="lg:col-span-2 space-y-4">
             <div className="rounded-[16px] bg-white shadow-surface p-4 sm:p-5 space-y-4">
-              <div className="flex items-center gap-2 text-[13.5px] font-semibold text-[#111113]">
-                <Film size={15} className="text-[#15803D]" />
-                <span>Conversion settings</span>
-              </div>
-
-              {/* Output format */}
-              <div className="space-y-1.5">
-                <label className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
-                  Output format
-                </label>
-                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-[10px] bg-[#F3F2EF]">
-                  {VIDEO_OUTPUT_FORMATS.map((fmt) => (
-                    <button
-                      key={fmt.id}
-                      type="button"
-                      disabled={status === 'processing'}
-                      onClick={() => {
-                        setOptions((prev) => ({ ...prev, outputFormat: fmt.id as VideoOutputFormat }));
-                        resetResultOnly();
-                      }}
-                      className={[
-                        'py-2 rounded-[7px] font-mono text-[12.5px] font-semibold transition-colors',
-                        options.outputFormat === fmt.id
-                          ? 'bg-white text-[#111113] shadow-sm'
-                          : 'text-[#5B5B63] hover:text-[#111113]',
-                      ].join(' ')}
-                    >
-                      {fmt.label}
-                    </button>
-                  ))}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[13.5px] font-semibold text-[#111113]">
+                  <Film size={15} className="text-[#15803D]" />
+                  <span>Conversion settings</span>
                 </div>
-                <p className="text-[11.5px] text-[#76767F]">
-                  Encoder: {formatMeta.videoCodec}
-                  {formatMeta.audioCodec && options.audioMode === 'keep' ? ` + ${formatMeta.audioCodec}` : ''}
-                </p>
+                <div className="inline-flex rounded-[9px] bg-[#F3F2EF] p-0.5 border border-black/[0.04]">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => setExportMode('single')}
+                    className={[
+                      'px-2.5 py-1 rounded-[7px] text-[11.5px] font-semibold transition-colors',
+                      exportMode === 'single'
+                        ? 'bg-white text-[#111113] shadow-sm'
+                        : 'text-[#5B5B63] hover:text-[#111113]',
+                    ].join(' ')}
+                  >
+                    Single
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => setExportMode('multi')}
+                    className={[
+                      'px-2.5 py-1 rounded-[7px] text-[11.5px] font-semibold transition-colors',
+                      exportMode === 'multi'
+                        ? 'bg-white text-[#111113] shadow-sm'
+                        : 'text-[#5B5B63] hover:text-[#111113]',
+                    ].join(' ')}
+                  >
+                    Multiple
+                  </button>
+                </div>
               </div>
 
-              {options.outputFormat !== 'gif' ? (
+              {exportMode === 'single' ? (
+                /* Output format */
+                <div className="space-y-1.5">
+                  <label className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
+                    Output format
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5 p-1 rounded-[10px] bg-[#F3F2EF]">
+                    {VIDEO_OUTPUT_FORMATS.map((fmt) => (
+                      <button
+                        key={fmt.id}
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setOptions((prev) => ({ ...prev, outputFormat: fmt.id as VideoOutputFormat }));
+                          resetResultOnly();
+                        }}
+                        className={[
+                          'py-2 rounded-[7px] font-mono text-[12.5px] font-semibold transition-colors',
+                          options.outputFormat === fmt.id
+                            ? 'bg-white text-[#111113] shadow-sm'
+                            : 'text-[#5B5B63] hover:text-[#111113]',
+                        ].join(' ')}
+                      >
+                        {fmt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-[11.5px] text-[#76767F]">
+                    Encoder: {formatMeta.videoCodec}
+                    {formatMeta.audioCodec && options.audioMode === 'keep' ? ` + ${formatMeta.audioCodec}` : ''}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
+                      Select formats
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() =>
+                        setMultiFormats(VIDEO_OUTPUT_FORMATS.map((f) => f.id as VideoOutputFormat))
+                      }
+                      className="text-[11.5px] font-semibold text-[#0057FF] hover:text-[#0046D5] disabled:opacity-50"
+                    >
+                      Select all
+                    </button>
+                  </div>
+                  <div className="space-y-2">
+                    {VIDEO_OUTPUT_FORMATS.map((fmt) => {
+                      const checked = multiFormats.includes(fmt.id as VideoOutputFormat);
+                      const entry = multiResults[fmt.id];
+                      return (
+                        <label
+                          key={fmt.id}
+                          className={[
+                            'block rounded-[10px] border p-2.5 cursor-pointer transition-colors space-y-1.5',
+                            checked
+                              ? 'bg-[#EEF4FF]/70 border-[#0057FF]/40'
+                              : 'bg-[#FAF9F7] border-black/[0.06] hover:border-black/[0.14]',
+                          ].join(' ')}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={isBusy}
+                                onChange={() => toggleMultiFormat(fmt.id as VideoOutputFormat)}
+                                className="w-4 h-4 rounded accent-[#0057FF]"
+                              />
+                              <span className="font-mono text-[12.5px] font-bold text-[#111113]">
+                                {fmt.label}
+                              </span>
+                            </span>
+                            <span className="font-mono text-[10.5px] text-[#76767F]">
+                              .{fmt.id}
+                            </span>
+                          </div>
+                          {entry?.status === 'processing' && (
+                            <div className="space-y-1">
+                              <p className="text-[11px] font-mono text-[#0057FF] tabular-nums">
+                                {entry.phase ? PHASE_LABELS[entry.phase] : 'Working'}
+                                {entry.progress !== null ? ` · ${entry.progress}%` : '…'}
+                              </p>
+                              <div className="h-1 rounded-full bg-white overflow-hidden">
+                                <div
+                                  className={`h-full bg-[#0057FF] rounded-full ${entry.progress === null ? 'w-2/5 animate-pulse' : 'transition-all duration-200'}`}
+                                  style={entry.progress !== null ? { width: `${Math.max(4, entry.progress)}%` } : undefined}
+                                />
+                              </div>
+                            </div>
+                          )}
+                          {entry?.status === 'completed' && entry.result && (
+                            <div className="flex items-center justify-between gap-2 pt-1 border-t border-black/[0.06]">
+                              <span className="font-mono text-[11px] font-semibold text-[#15803D] tabular-nums">
+                                {formatBytes(entry.result.size)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  downloadBlob(entry.result!.blob, entry.result!.filename);
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-[6px] bg-[#111113] text-white text-[11px] font-semibold hover:bg-[#0057FF]"
+                              >
+                                <Download size={11} />
+                                <span>Save</span>
+                              </button>
+                            </div>
+                          )}
+                          {entry?.status === 'failed' && (
+                            <p className="text-[11px] text-[#B91C1C] leading-snug">
+                              {entry.error || 'Export failed'}
+                            </p>
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[11px] text-[#76767F] flex items-start gap-1.5">
+                    <Info size={12.5} className="shrink-0 mt-0.5" />
+                    <span>
+                      Sequential export reuses the single FFmpeg.wasm worker. Encoding multiple video formats takes longer in WebAssembly.
+                    </span>
+                  </p>
+                </div>
+              )}
+
+              {(exportMode === 'multi'
+                ? multiFormats.some((f) => f !== 'gif')
+                : options.outputFormat !== 'gif') && (
                 <>
                   {/* Resolution */}
                   <label className="space-y-1.5 block">
@@ -574,7 +1030,7 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
                     </span>
                     <select
                       value={options.resolution}
-                      disabled={status === 'processing'}
+                      disabled={isBusy}
                       onChange={(e) => {
                         setOptions((prev) => ({
                           ...prev,
@@ -601,29 +1057,35 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
                     </div>
                   )}
 
-                  {/* Quality */}
+                  {/* Quality / Smart Compression */}
                   <div className="space-y-1.5">
                     <span className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
-                      Quality
+                      Compression mode
                     </span>
-                    <div className="grid grid-cols-3 gap-1.5 p-1 rounded-[10px] bg-[#F3F2EF]">
-                      {(['high', 'balanced', 'smaller'] as VideoQualityPreset[]).map((q) => (
+                    <div className="grid grid-cols-3 gap-1 p-1 rounded-[10px] bg-[#F3F2EF]">
+                      {(
+                        [
+                          { id: 'high' as VideoQualityPreset, label: 'Max Quality' },
+                          { id: 'balanced' as VideoQualityPreset, label: 'Balanced' },
+                          { id: 'smaller' as VideoQualityPreset, label: 'Smallest' },
+                        ] as const
+                      ).map((q) => (
                         <button
-                          key={q}
+                          key={q.id}
                           type="button"
-                          disabled={status === 'processing'}
+                          disabled={isBusy}
                           onClick={() => {
-                            setOptions((prev) => ({ ...prev, quality: q }));
+                            setOptions((prev) => ({ ...prev, quality: q.id }));
                             resetResultOnly();
                           }}
                           className={[
-                            'py-1.5 rounded-[7px] text-[12px] font-medium capitalize transition-colors',
-                            options.quality === q
+                            'py-1.5 rounded-[7px] text-[11.5px] font-medium transition-colors',
+                            options.quality === q.id
                               ? 'bg-white text-[#111113] shadow-sm font-semibold'
                               : 'text-[#5B5B63] hover:text-[#111113]',
                           ].join(' ')}
                         >
-                          {q === 'smaller' ? 'Smaller' : q}
+                          {q.label}
                         </button>
                       ))}
                     </div>
@@ -636,7 +1098,7 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
                     </span>
                     <select
                       value={options.fps}
-                      disabled={status === 'processing'}
+                      disabled={isBusy}
                       onChange={(e) => {
                         const v = e.target.value;
                         setOptions((prev) => ({
@@ -661,7 +1123,7 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
                     </span>
                     <select
                       value={options.audioMode}
-                      disabled={status === 'processing'}
+                      disabled={isBusy}
                       onChange={(e) => {
                         setOptions((prev) => ({
                           ...prev,
@@ -676,12 +1138,16 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
                     </select>
                   </label>
                 </>
-              ) : (
+              )}
+
+              {(exportMode === 'multi'
+                ? multiFormats.includes('gif')
+                : options.outputFormat === 'gif') && (
                 <div className="space-y-3.5">
                   <div className="grid grid-cols-2 gap-3">
                     <label className="space-y-1 block">
                       <span className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
-                        Start (sec)
+                        GIF start (sec)
                       </span>
                       <input
                         type="number"
@@ -689,7 +1155,7 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
                         step={0.5}
                         max={metadata?.durationSec ?? 3600}
                         value={options.gifStartSec}
-                        disabled={status === 'processing'}
+                        disabled={isBusy}
                         onChange={(e) => {
                           setOptions((prev) => ({
                             ...prev,
@@ -702,7 +1168,7 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
                     </label>
                     <label className="space-y-1 block">
                       <span className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
-                        Duration (sec)
+                        GIF duration (sec)
                       </span>
                       <input
                         type="number"
@@ -710,7 +1176,7 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
                         max={30}
                         step={0.5}
                         value={options.gifDurationSec}
-                        disabled={status === 'processing'}
+                        disabled={isBusy}
                         onChange={(e) => {
                           setOptions((prev) => ({
                             ...prev,
@@ -726,11 +1192,11 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
                   <div className="grid grid-cols-2 gap-3">
                     <label className="space-y-1 block">
                       <span className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
-                        Max width
+                        GIF max width
                       </span>
                       <select
                         value={options.gifWidth}
-                        disabled={status === 'processing'}
+                        disabled={isBusy}
                         onChange={(e) => {
                           setOptions((prev) => ({
                             ...prev,
@@ -752,7 +1218,7 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
                       </span>
                       <select
                         value={options.gifFps}
-                        disabled={status === 'processing'}
+                        disabled={isBusy}
                         onChange={(e) => {
                           setOptions((prev) => ({
                             ...prev,
@@ -778,7 +1244,29 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
 
               {/* Actions */}
               <div className="pt-2 space-y-2.5">
-                {status === 'processing' ? (
+                {exportMode === 'multi' ? (
+                  isMultiRunning ? (
+                    <button
+                      type="button"
+                      onClick={() => abortRef.current?.abort()}
+                      className="press-scale w-full inline-flex items-center justify-center gap-2 min-h-[42px] rounded-[10px] bg-[#FEF2F2] text-[#991B1B] border border-[#F8D7D7] text-[13px] font-semibold hover:bg-[#FEE2E2]"
+                    >
+                      <Square size={12} fill="currentColor" />
+                      <span>Cancel export</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={multiFormats.length === 0}
+                      onClick={() => void runMultiExport()}
+                      className="press-scale w-full inline-flex items-center justify-center gap-2 min-h-[44px] rounded-[10px] bg-[#0057FF] text-white text-[13.5px] font-semibold hover:bg-[#0046D5] shadow-[0_2px_10px_rgba(0,87,255,0.24)] disabled:opacity-50"
+                    >
+                      <span>
+                        Export {multiFormats.length} format{multiFormats.length === 1 ? '' : 's'}
+                      </span>
+                    </button>
+                  )
+                ) : status === 'processing' ? (
                   <div className="space-y-3">
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-[12px] text-[#5B5B63]">
@@ -824,21 +1312,37 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
                   </button>
                 )}
 
-                {status === 'failed' && error && (
+                {exportMode === 'single' && status === 'failed' && error && (
                   <div className="flex items-start gap-2 rounded-[10px] bg-[#FEF2F2] border border-[#F8D7D7] px-3.5 py-2.5 text-[12.5px] text-[#991B1B]">
                     <AlertCircle size={15} className="shrink-0 mt-0.5 text-[#DC2626]" />
                     <span>{error}</span>
                   </div>
                 )}
+
+                {exportMode === 'multi' && completedMultiResults.length >= 2 && (
+                  <button
+                    type="button"
+                    disabled={isZipping}
+                    onClick={() => void handleDownloadMultiZip()}
+                    className="press-scale w-full inline-flex items-center justify-center gap-2 min-h-[42px] rounded-[10px] bg-[#111113] text-white text-[13px] font-semibold hover:bg-[#0057FF] disabled:opacity-60"
+                  >
+                    {isZipping ? <Loader2 size={14} className="animate-spin" /> : <FileArchive size={15} />}
+                    <span>
+                      {isZipping
+                        ? 'Creating ZIP...'
+                        : `Download all ${completedMultiResults.length} (.zip)`}
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
 
             {/* Download result card */}
-            {status === 'completed' && result && (
+            {exportMode === 'single' && status === 'completed' && result && (
               <div
                 ref={downloadRef}
                 className={[
-                  'rounded-[16px] bg-[#F4FBF6] border border-[#BBF7D0] p-4 sm:p-5 space-y-3 transition-all duration-300',
+                  'rounded-[16px] bg-white border border-black/[0.08] p-4 sm:p-5 space-y-3 transition-all duration-300',
                   downloadHighlight ? 'shadow-[0_0_0_2px_#16A34A]' : 'shadow-surface',
                 ].join(' ')}
               >
@@ -853,12 +1357,25 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
                     </p>
                   </div>
                 </div>
+                <CompressionComparison
+                  compact
+                  originalFilename={file.name}
+                  originalFormat={(inputFormat || 'VIDEO').toUpperCase()}
+                  originalSize={file.size}
+                  outputFilename={result.filename}
+                  outputFormat={result.format}
+                  outputSize={result.size}
+                  qualityLabel={lastResultLabel || result.format}
+                  onDownloadOriginal={() => downloadBlob(file, file.name)}
+                />
                 {result.format === 'GIF' ? (
                   <img
                     src={result.url}
                     alt={result.filename}
                     className="w-full rounded-[10px] border border-black/[0.08] bg-white max-h-[260px] object-contain"
                   />
+                ) : result.format === 'MP3' ? (
+                  <CompactAudioPlayer src={result.url} label={result.filename} />
                 ) : (
                   <video
                     src={result.url}
@@ -877,6 +1394,7 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
                 </button>
               </div>
             )}
+          </div>
           </div>
         </div>
       )}
