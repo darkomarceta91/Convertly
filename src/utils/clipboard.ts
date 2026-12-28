@@ -71,3 +71,49 @@ function normalizeClipboardFile(file: File, index: number): File {
     lastModified: Date.now(),
   });
 }
+
+export async function readImagesFromClipboardApi(): Promise<{
+  files: File[];
+  error?: string;
+}> {
+  if (typeof navigator === 'undefined' || !navigator.clipboard?.read) {
+    return {
+      files: [],
+      error: 'Direct clipboard reading is not supported in this browser. Use Ctrl+V / ⌘V or long-press and Paste instead.',
+    };
+  }
+  try {
+    const items = await navigator.clipboard.read();
+    const files: File[] = [];
+    let index = 0;
+    for (const item of items) {
+      const imageType = item.types.find((t) => t.startsWith('image/'));
+      if (!imageType) continue;
+      const blob = await item.getType(imageType);
+      if (blob.size === 0) continue;
+      const ext = extensionFromMime(imageType);
+      const raw = new File([blob], `image.${ext}`, { type: imageType });
+      files.push(normalizeClipboardFile(raw, index));
+      index += 1;
+    }
+    if (files.length === 0) {
+      return {
+        files: [],
+        error: 'No image was found in your clipboard. Copy an image or screenshot and try again.',
+      };
+    }
+    return { files };
+  } catch (err) {
+    const name = err instanceof Error ? err.name : '';
+    if (name === 'NotAllowedError') {
+      return {
+        files: [],
+        error: 'Clipboard access was blocked by the browser. Press Ctrl+V / ⌘V directly on the page to paste instead.',
+      };
+    }
+    return {
+      files: [],
+      error: 'Unable to read clipboard right now. Try pressing Ctrl+V / ⌘V directly on the page.',
+    };
+  }
+}

@@ -44,11 +44,14 @@ export const COMPRESSION_MODE_LIST: CompressionPreset[] = [
 ];
 
 export const RECOMMENDATION_GOALS: Array<{ id: RecommendationGoal; label: string }> = [
-  { id: 'web', label: 'Web' },
-  { id: 'compatibility', label: 'Compat' },
-  { id: 'quality', label: 'Quality' },
-  { id: 'transparency', label: 'Alpha' },
-  { id: 'smallest', label: 'Small' },
+  { id: 'smallest', label: 'Reduce size' },
+  { id: 'web', label: 'Website' },
+  { id: 'print', label: 'Printing' },
+  { id: 'transparency', label: 'Transparency' },
+  { id: 'compatibility', label: 'Compatibility' },
+  { id: 'social', label: 'Social media' },
+  { id: 'document', label: 'Document (PDF)' },
+  { id: 'quality', label: 'Max quality' },
 ];
 
 export interface AnalyzedImageFile {
@@ -85,10 +88,12 @@ export function detectDefaultGoal(files: AnalyzedImageFile[]): RecommendationGoa
   const allUncompressedOrHeavy = Array.from(formats).every((f) =>
     ['BMP', 'TIFF', 'TIF'].includes(f)
   );
-  const allModernWeb = Array.from(formats).every((f) => ['WEBP', 'AVIF'].includes(f));
+  const allModernOrHeic = Array.from(formats).every((f) =>
+    ['WEBP', 'AVIF', 'HEIC', 'HEIF', 'HIF'].includes(f)
+  );
 
   if (allUncompressedOrHeavy) return 'smallest';
-  if (allModernWeb) return 'compatibility';
+  if (allModernOrHeic) return 'compatibility';
   if (anyAlpha && avgSize < 1.5 * 1024 * 1024) return 'transparency';
   if (avgSize >= 2 * 1024 * 1024) return 'smallest';
   return 'web';
@@ -158,6 +163,41 @@ export function getSmartRecommendation(
       reason: anyAlpha
         ? 'Lossless PNG retains exact pixels and full 8-bit transparency with zero compression artifacts.'
         : 'Lossless PNG preserves full image sharpness with zero generation loss across repeated saves.',
+    };
+  }
+
+  if (goal === 'print') {
+    return {
+      goal,
+      format: 'tiff',
+      label: getImageFormatMeta('tiff').label,
+      reason:
+        'Lossless TIFF avoids compression artifacts for print workflows. Verify physical dimensions and DPI before printing — canvas export does not add missing DPI resolution.',
+      warning:
+        'Print readiness depends on your target print size (typically 300 DPI). Enlarging a low-resolution image will not make it print-sharp.',
+    };
+  }
+
+  if (goal === 'social') {
+    return {
+      goal,
+      format: anyAlpha ? 'png' : 'jpeg',
+      label: getImageFormatMeta(anyAlpha ? 'png' : 'jpeg').label,
+      compressionMode: anyAlpha ? undefined : 'balanced',
+      quality: anyAlpha ? undefined : COMPRESSION_PRESETS.balanced.quality,
+      reason: anyAlpha
+        ? 'PNG preserves crisp logos and transparent overlays when uploading to social platforms.'
+        : 'JPG at 82% quality is accepted across Instagram, Facebook, and YouTube. Pair with a social resize preset below for exact framing.',
+    };
+  }
+
+  if (goal === 'document') {
+    return {
+      goal,
+      format: 'pdf',
+      label: getImageFormatMeta('pdf').label,
+      reason:
+        'Wraps the image in a clean, single-page PDF sized to its exact dimensions for easy sharing, archiving, or emailing.',
     };
   }
 

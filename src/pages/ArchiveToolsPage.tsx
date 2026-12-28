@@ -2,11 +2,16 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertCircle,
+  AlertTriangle,
+  Archive,
+  Check,
   CheckCircle2,
   Download,
   Folder,
   Loader2,
   Plus,
+  Search,
+  ShieldAlert,
   Trash2,
 } from 'lucide-react';
 import { DropZone } from '../components/DropZone';
@@ -29,8 +34,13 @@ import {
   formatPercentDelta,
   safeRevokeUrl,
 } from '../utils/fileUtils';
-import { createZipArchive, extractZipArchive } from '../services/archiveConverter';
-import { downloadArtifact, downloadBlob } from '../services/conversionManager';
+import {
+  ZipInspectionReport,
+  createZipArchive,
+  extractSelectedZipEntries,
+  inspectZipArchive,
+} from '../services/archiveConverter';
+import { downloadArtifact, downloadArtifactsAsZip, downloadBlob } from '../services/conversionManager';
 
 interface ArchiveToolsPageProps {
   launchIntent: RouteLaunchIntent | null;
@@ -61,6 +71,9 @@ export const ArchiveToolsPage: React.FC<ArchiveToolsPageProps> = ({
   const addMoreRef = useRef<HTMLInputElement | null>(null);
 
   const [zipSourceFile, setZipSourceFile] = useState<File | null>(null);
+  const [zipReport, setZipReport] = useState<ZipInspectionReport | null>(null);
+  const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
+  const [entryFilter, setEntryFilter] = useState('');
   const [extractedEntries, setExtractedEntries] = useState<ExtractedZipEntry[]>([]);
 
   const trackedUrlsRef = useRef<Set<string>>(new Set());
@@ -86,11 +99,11 @@ export const ArchiveToolsPage: React.FC<ArchiveToolsPageProps> = ({
     };
   }, []);
 
-  const handleExtractFile = useCallback(
+  const handleInspectZip = useCallback(
     async (file: File, silent = false) => {
       setErrorMsg(null);
       if (file.size === 0) {
-        setErrorMsg(`"${file.name}" is empty (0 bytes) and cannot be extracted.`);
+        setErrorMsg(`"${file.name}" is empty (0 bytes) and cannot be opened.`);
         return;
       }
       if (file.size > FILE_SIZE_LIMITS.archiveBytes) {
@@ -103,7 +116,7 @@ export const ArchiveToolsPage: React.FC<ArchiveToolsPageProps> = ({
           buildRecognitionEvent({
             files: [file],
             format: 'ZIP',
-            subtitle: 'Extracting archive contents',
+            subtitle: 'Inspecting archive contents safely',
             tone: 'detected',
           })
         );
@@ -111,44 +124,81 @@ export const ArchiveToolsPage: React.FC<ArchiveToolsPageProps> = ({
 
       extractedEntries.forEach((entry) => releaseUrl(entry.url));
       setExtractedEntries([]);
+      setZipReport(null);
+      setSelectedPaths(new Set());
+      setEntryFilter('');
       setZipSourceFile(file);
       setIsWorking(true);
-      setProgress(0);
+      setProgress(25);
 
       try {
-        const entries = await extractZipArchive(file, (pct) => setProgress(pct));
+        const report = await inspectZipArchive(file);
+        setZipReport(report);
+        // Auto-select safe, non-dangerous files only
+        const safeInitial = report.entries
+          .filter((e) => !e.isDirectory && !e.isSuspiciousPath && !e.isDangerousExtension)
+          .map((e) => e.path);
+        setSelectedPaths(new Set(safeInitial));
+        setProgress(100);
+        onNotify(
+          'success',
+          `Inspected ${report.fileCount} ${report.fileCount === 1 ? 'file' : 'files'}`,
+          report.suspiciousCount > 0 || report.dangerousCount > 0
+            ? 'Review flagged entries before extracting.'
+            : 'Select specific files or extract the full archive.'
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to read archive.';
+        setErrorMsg(msg);
+        setZipSourceFile(null);
+        onNotify('error', 'Inspection failed', msg);
+      } finally {
+        setIsWorking(false);
+      }
+    },
+    [extractedEntries, onNotify, onFileDetected, releaseUrl]
+  );
+
+  const handleExtractPaths = useCallback(
+    async (paths: string[]) => {
+      if (!zipSourceFile || paths.length === 0 || isWorking) return;
+      setErrorMsg(null);
+      setIsWorking(true);
+      setProgress(0);
+      extractedEntries.forEach((e) => releaseUrl(e.url));
+      setExtractedEntries([]);
+
+      try {
+        const entries = await extractSelectedZipEntries(zipSourceFile, paths, (pct) => setProgress(pct));
         entries.forEach((e) => {
           if (e.url) trackedUrlsRef.current.add(e.url);
         });
         setExtractedEntries(entries);
-        const fileCount = entries.filter((e) => !e.isDirectory).length;
-        if (fileCount > 0) {
-          triggerScrollToDownload();
-        }
+        triggerScrollToDownload();
         onAddHistory({
-          originalName: file.name,
+          originalName: zipSourceFile.name,
           sourceFormat: 'ZIP',
           targetFormat: 'FILES',
           status: 'completed',
-          originalSize: file.size,
+          originalSize: zipSourceFile.size,
           resultSize: entries.reduce((s, e) => s + e.size, 0),
           tool: 'ZIP Extract',
           settings: { route: 'archives', archiveSubTool: 'extract-zip' },
         });
         onNotify(
           'success',
-          `Extracted ${fileCount} ${fileCount === 1 ? 'file' : 'files'}`,
-          'Download individual items below.'
+          `Extracted ${entries.length} ${entries.length === 1 ? 'file' : 'files'}`,
+          'Download individual items or re-bundle selected files.'
         );
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Unable to extract archive.';
+        const msg = err instanceof Error ? err.message : 'Unable to extract selected files.';
         setErrorMsg(msg);
         onNotify('error', 'Extraction failed', msg);
       } finally {
         setIsWorking(false);
       }
     },
-    [extractedEntries, onAddHistory, onNotify, onFileDetected, releaseUrl, triggerScrollToDownload]
+    [zipSourceFile, isWorking, extractedEntries, releaseUrl, triggerScrollToDownload, onAddHistory, onNotify]
   );
 
   useEffect(() => {
@@ -157,13 +207,13 @@ export const ArchiveToolsPage: React.FC<ArchiveToolsPageProps> = ({
     setActiveTab(sub);
     if (launchIntent.files && launchIntent.files.length > 0) {
       if (sub === 'extract-zip') {
-        void handleExtractFile(launchIntent.files[0], true);
+        void handleInspectZip(launchIntent.files[0], true);
       } else {
         setSourceFiles((prev) => [...prev, ...launchIntent.files!]);
       }
     }
     onConsumeIntent();
-  }, [launchIntent, onConsumeIntent, handleExtractFile]);
+  }, [launchIntent, onConsumeIntent, handleInspectZip]);
 
   const handleCreateZip = async () => {
     if (sourceFiles.length === 0 || isWorking) return;
@@ -482,19 +532,19 @@ export const ArchiveToolsPage: React.FC<ArchiveToolsPageProps> = ({
         <div className="space-y-6">
           {!zipSourceFile && !isWorking ? (
             <DropZone
-              onFilesSelected={(files) => void handleExtractFile(files[0])}
+              onFilesSelected={(files) => void handleInspectZip(files[0])}
               accept=".zip,application/zip,application/x-zip-compressed"
               multiple={false}
-              title="Drop a ZIP archive to inspect and extract"
-              subtitle="Browse contained folders and download individual files without uploading anywhere."
-              formatsHint="Supported locally: .zip"
+              title="Drop a ZIP archive to preview and extract"
+              subtitle="Inspect contained filenames, sizes, and safety warnings before extracting. Zero uploads."
+              formatsHint="Supported locally: .zip (safe inspection enabled)"
               buttonLabel="Select ZIP file"
             />
           ) : isWorking ? (
             <div className="rounded-[16px] bg-white shadow-surface p-12 text-center space-y-3">
               <Loader2 size={22} className="animate-spin text-[#0057FF] mx-auto" />
               <p className="text-[14px] font-medium text-[#111113] tabular-nums">
-                Reading archive contents · {progress}%
+                Processing archive · {progress}%
               </p>
               <div className="max-w-xs mx-auto h-[4px] rounded-full bg-black/[0.06] overflow-hidden">
                 <div
@@ -511,8 +561,11 @@ export const ArchiveToolsPage: React.FC<ArchiveToolsPageProps> = ({
                     {zipSourceFile?.name}
                   </p>
                   <p className="text-[12px] font-mono text-[#5B5B63] tabular-nums mt-0.5">
-                    {extractedEntries.filter((e) => !e.isDirectory).length} files ·{' '}
-                    {formatBytes(zipSourceFile?.size || 0)}
+                    {zipReport ? `${zipReport.fileCount} files · ${zipReport.directoryCount} folders · ` : ''}
+                    Compressed {formatBytes(zipSourceFile?.size || 0)}
+                    {zipReport && zipReport.totalUncompressedBytes > 0
+                      ? ` · Expanded ~${formatBytes(zipReport.totalUncompressedBytes)}`
+                      : ''}
                   </p>
                 </div>
                 <button
@@ -520,6 +573,8 @@ export const ArchiveToolsPage: React.FC<ArchiveToolsPageProps> = ({
                   onClick={() => {
                     extractedEntries.forEach((e) => releaseUrl(e.url));
                     setExtractedEntries([]);
+                    setZipReport(null);
+                    setSelectedPaths(new Set());
                     setZipSourceFile(null);
                   }}
                   className="px-3 py-1.5 rounded-[8px] text-[12.5px] font-medium text-[#5B5B63] hover:bg-black/[0.04]"
@@ -528,94 +583,240 @@ export const ArchiveToolsPage: React.FC<ArchiveToolsPageProps> = ({
                 </button>
               </div>
 
-              {extractedEntries.length > 0 ? (() => {
-                const fileEntries = extractedEntries.filter((e) => !e.isDirectory && e.blob);
-                return (
-                <div className="space-y-4">
-                  <div
-                    ref={downloadSectionRef}
-                    className={[
-                      'scroll-mt-24 scroll-mb-24 rounded-[14px] bg-[#F2FBF5] border border-[#C6EED2] px-5 py-4 flex flex-wrap items-center justify-between gap-3',
-                      isDownloadHighlighted ? 'download-card-highlight' : '',
-                    ].join(' ')}
-                  >
-                    <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
-                      <CheckCircle2 size={18} className="text-[#16A34A] shrink-0 mt-0.5 sm:mt-0" />
-                      <div className="min-w-0">
-                        <p className="text-[14px] font-semibold text-[#14532D] leading-snug">
-                          {fileEntries.length === 1 ? 'Your file is ready' : 'Your files are ready'}
-                        </p>
-                        <p className="mt-0.5 font-mono text-[12px] text-[#166534] tabular-nums truncate">
-                          {fileEntries.length === 1 ? (
-                            <>
-                              <span className="font-sans font-medium text-[#14532D]">{fileEntries[0].name}</span>
-                              <span className="text-[#15803D]/45 mx-1.5">·</span>
-                              <span className="font-semibold">{fileEntries[0].extension}</span>
-                              <span className="text-[#15803D]/45 mx-1.5">·</span>
-                              {formatBytes(fileEntries[0].size)}
-                            </>
-                          ) : (
-                            `${fileEntries.length} extracted files ready to download`
-                          )}
-                        </p>
-                      </div>
+              {/* Safety warnings if flagged */}
+              {zipReport && (zipReport.suspiciousCount > 0 || zipReport.dangerousCount > 0 || zipReport.zipBombWarning) && (
+                <div className="rounded-[12px] bg-[#FFFBEB] border border-[#FDE68A] px-4 py-3 text-[12.5px] text-[#92400E] flex items-start gap-2.5">
+                  <ShieldAlert size={16} className="shrink-0 mt-0.5 text-[#D97706]" />
+                  <div className="space-y-1">
+                    {zipReport.suspiciousCount > 0 && (
+                      <p>
+                        <strong>{zipReport.suspiciousCount}</strong> path traversal {zipReport.suspiciousCount === 1 ? 'entry' : 'entries'} blocked from extraction.
+                      </p>
+                    )}
+                    {zipReport.dangerousCount > 0 && (
+                      <p>
+                        <strong>{zipReport.dangerousCount}</strong> executable/script {zipReport.dangerousCount === 1 ? 'file' : 'files'} unchecked by default. Extract only if you trust the source.
+                      </p>
+                    )}
+                    {zipReport.zipBombWarning && (
+                      <p>
+                        High compression ratio or large expanded size detected. Extract selectively to protect device memory.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Extracted Ready Banner */}
+              {extractedEntries.length > 0 && (
+                <div
+                  ref={downloadSectionRef}
+                  className={[
+                    'scroll-mt-24 scroll-mb-24 rounded-[14px] bg-[#F2FBF5] border border-[#C6EED2] px-5 py-4 space-y-3',
+                    isDownloadHighlighted ? 'download-card-highlight' : '',
+                  ].join(' ')}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <CheckCircle2 size={18} className="text-[#16A34A] shrink-0" />
+                      <p className="text-[13.5px] font-semibold text-[#14532D]">
+                        Extracted {extractedEntries.length} {extractedEntries.length === 1 ? 'file' : 'files'}
+                      </p>
                     </div>
-                    {fileEntries.length === 1 && fileEntries[0].blob && (
+                    {extractedEntries.length >= 2 && (
                       <button
                         type="button"
-                        onClick={() => fileEntries[0].blob && downloadBlob(fileEntries[0].blob, fileEntries[0].name)}
-                        className={[
-                          'press-scale inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-[9px] bg-[#15803D] text-white text-[13px] font-semibold hover:bg-[#166534] whitespace-nowrap shrink-0 w-full sm:w-auto',
-                          isDownloadHighlighted ? 'download-btn-highlight' : '',
-                        ].join(' ')}
+                        onClick={() => {
+                          const artifacts: ConversionResultArtifact[] = extractedEntries
+                            .filter((e) => Boolean(e.blob))
+                            .map((e) => ({
+                              id: e.id,
+                              filename: e.name,
+                              blob: e.blob!,
+                              url: e.url || '',
+                              size: e.size,
+                              mimeType: e.mimeType,
+                              format: e.extension,
+                            }));
+                          void downloadArtifactsAsZip(artifacts, 'extracted_selected.zip').then((z) =>
+                            safeRevokeUrl(z.url)
+                          );
+                        }}
+                        className="press-scale inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[8px] bg-[#15803D] text-white text-[12px] font-semibold hover:bg-[#166534]"
                       >
-                        <Download size={14} />
-                        <span>Download</span>
+                        <Archive size={13.5} />
+                        <span>Download selected as ZIP</span>
                       </button>
                     )}
                   </div>
-                <ul className="rounded-[16px] bg-white shadow-surface divide-y divide-black/[0.05] overflow-hidden">
-                  {extractedEntries.map((entry) => (
-                    <li
-                      key={entry.id}
-                      className="px-5 py-3 flex items-center justify-between gap-4 hover:bg-[#FAF9F7] transition-colors"
-                    >
-                      <div className="flex items-center gap-3.5 min-w-0">
-                        {entry.isDirectory ? (
-                          <div className="w-8 h-9 rounded-[7px] bg-[#F2F1EE] text-[#5B5B63] flex items-center justify-center shrink-0">
-                            <Folder size={15} />
-                          </div>
-                        ) : (
-                          <FileFormatIcon format={entry.extension} size="sm" />
-                        )}
-                        <div className="min-w-0">
-                          <p className="text-[13.5px] font-medium text-[#111113] truncate">
-                            {entry.path}
-                          </p>
-                          <p className="text-[11.5px] font-mono text-[#5B5B63] tabular-nums">
-                            {entry.isDirectory ? 'Folder' : `${entry.extension} · ${formatBytes(entry.size)}`}
-                          </p>
-                        </div>
-                      </div>
 
-                      {!entry.isDirectory && entry.blob && (
+                  <ul className="divide-y divide-[#16A34A]/15 rounded-[10px] bg-white/80 overflow-hidden">
+                    {extractedEntries.map((entry) => (
+                      <li key={entry.id} className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                        <div className="min-w-0 flex items-center gap-2.5">
+                          <FileFormatIcon format={entry.extension} size="sm" />
+                          <div className="min-w-0">
+                            <p className="text-[13px] font-medium text-[#111113] truncate">{entry.name}</p>
+                            <p className="text-[11px] font-mono text-[#5B5B63] tabular-nums">
+                              {entry.extension} · {formatBytes(entry.size)}
+                            </p>
+                          </div>
+                        </div>
                         <button
                           type="button"
                           onClick={() => entry.blob && downloadBlob(entry.blob, entry.name)}
-                          className="press-scale inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] bg-[#EEF4FF] text-[#0057FF] text-[12px] font-medium hover:bg-[#0057FF] hover:text-white transition-colors shrink-0"
+                          className="press-scale inline-flex items-center gap-1 px-3 py-1.5 rounded-[8px] bg-[#EEF4FF] text-[#0057FF] text-[12px] font-medium hover:bg-[#0057FF] hover:text-white transition-colors shrink-0"
                         >
-                          <Download size={13} />
-                          <span>Download</span>
+                          <Download size={12.5} />
+                          <span>Save</span>
                         </button>
-                      )}
-                    </li>
-                  ))}
-                </ul>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
+              )}
+
+              {/* Preview Table with Checkboxes & Selective Controls */}
+              {zipReport && zipReport.entries.length > 0 ? (() => {
+                const needle = entryFilter.trim().toLowerCase();
+                const visibleEntries = needle
+                  ? zipReport.entries.filter((e) => e.path.toLowerCase().includes(needle))
+                  : zipReport.entries;
+                const safeFilePaths = zipReport.entries
+                  .filter((e) => !e.isDirectory && !e.isSuspiciousPath)
+                  .map((e) => e.path);
+                const safeCleanPaths = zipReport.entries
+                  .filter((e) => !e.isDirectory && !e.isSuspiciousPath && !e.isDangerousExtension)
+                  .map((e) => e.path);
+
+                return (
+                  <div className="rounded-[16px] bg-white shadow-surface overflow-hidden">
+                    <div className="px-4 py-3 border-b border-black/[0.06] bg-[#FAF9F7]/70 flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="relative flex-1 min-w-[180px] max-w-xs">
+                        <Search size={13.5} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#888891]" />
+                        <input
+                          type="text"
+                          value={entryFilter}
+                          onChange={(e) => setEntryFilter(e.target.value)}
+                          placeholder="Filter files..."
+                          aria-label="Filter files inside ZIP"
+                          className="w-full rounded-[8px] border border-black/[0.1] bg-white pl-8 pr-3 py-1.5 text-[12.5px] outline-none focus:border-[#0057FF]"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPaths(new Set(safeCleanPaths))}
+                          className="px-2.5 py-1.5 rounded-[7px] text-[11.5px] font-medium text-[#5B5B63] hover:bg-black/[0.05]"
+                        >
+                          Select safe ({safeCleanPaths.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPaths(new Set())}
+                          className="px-2.5 py-1.5 rounded-[7px] text-[11.5px] font-medium text-[#5B5B63] hover:bg-black/[0.05]"
+                        >
+                          Clear
+                        </button>
+                        <button
+                          type="button"
+                          disabled={selectedPaths.size === 0}
+                          onClick={() => void handleExtractPaths(Array.from(selectedPaths))}
+                          className="press-scale px-3.5 py-1.5 rounded-[8px] bg-[#0057FF] text-white text-[12px] font-semibold hover:bg-[#0046D5] disabled:opacity-50"
+                        >
+                          Extract selected ({selectedPaths.size})
+                        </button>
+                        <button
+                          type="button"
+                          disabled={safeFilePaths.length === 0}
+                          onClick={() => void handleExtractPaths(safeFilePaths)}
+                          className="press-scale px-3 py-1.5 rounded-[8px] bg-[#F2F1EE] text-[#111113] text-[12px] font-medium hover:bg-[#E6E5E0] disabled:opacity-50"
+                        >
+                          Extract all safe
+                        </button>
+                      </div>
+                    </div>
+
+                    <ul className="divide-y divide-black/[0.05] max-h-[420px] overflow-y-auto">
+                      {visibleEntries.map((entry) => {
+                        const checked = selectedPaths.has(entry.path);
+                        const blocked = Boolean(entry.isSuspiciousPath);
+                        return (
+                          <li
+                            key={entry.id}
+                            className={`px-4 py-2.5 flex items-center justify-between gap-3 transition-colors ${
+                              blocked ? 'bg-[#FEF2F2]/50 opacity-75' : 'hover:bg-[#FAF9F7]'
+                            }`}
+                          >
+                            <div className="flex items-center gap-3 min-w-0 flex-1">
+                              {!entry.isDirectory ? (
+                                <button
+                                  type="button"
+                                  disabled={blocked}
+                                  aria-pressed={checked}
+                                  aria-label={`Select ${entry.path}`}
+                                  onClick={() => {
+                                    setSelectedPaths((prev) => {
+                                      const next = new Set(prev);
+                                      if (next.has(entry.path)) next.delete(entry.path);
+                                      else next.add(entry.path);
+                                      return next;
+                                    });
+                                  }}
+                                  className={[
+                                    'w-[18px] h-[18px] rounded-[5px] flex items-center justify-center shrink-0 transition-colors',
+                                    blocked
+                                      ? 'border border-[#FCA5A5] bg-[#FEE2E2] cursor-not-allowed'
+                                      : checked
+                                      ? 'bg-[#0057FF] text-white'
+                                      : 'border border-black/[0.2] bg-white',
+                                  ].join(' ')}
+                                >
+                                  {checked && !blocked && <Check size={12} strokeWidth={3} />}
+                                </button>
+                              ) : (
+                                <span className="w-[18px] shrink-0" aria-hidden="true" />
+                              )}
+
+                              {entry.isDirectory ? (
+                                <div className="w-7 h-8 rounded-[6px] bg-[#F2F1EE] text-[#5B5B63] flex items-center justify-center shrink-0">
+                                  <Folder size={14} />
+                                </div>
+                              ) : (
+                                <FileFormatIcon format={entry.extension} size="sm" />
+                              )}
+
+                              <div className="min-w-0">
+                                <p className="text-[13px] font-medium text-[#111113] truncate">
+                                  {entry.path}
+                                </p>
+                                <p className="text-[11px] font-mono text-[#5B5B63] tabular-nums">
+                                  {entry.isDirectory
+                                    ? 'Folder'
+                                    : `${entry.extension} · ${entry.size > 0 ? formatBytes(entry.size) : 'Unknown size'}${
+                                        entry.compressedSize && entry.compressedSize > 0
+                                          ? ` (${formatBytes(entry.compressedSize)} zipped)`
+                                          : ''
+                                      }`}
+                                </p>
+                                {entry.warningReason && (
+                                  <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-[#B45309]">
+                                    <AlertTriangle size={11} className="shrink-0" />
+                                    <span>{entry.warningReason}</span>
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
                 );
               })() : (
                 <div className="rounded-[16px] bg-white shadow-surface p-8 text-center text-[13.5px] text-[#5B5B63]">
-                  This ZIP archive contains no extractable files.
+                  This ZIP archive contains no previewable files.
                 </div>
               )}
             </div>

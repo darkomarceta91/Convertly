@@ -38,8 +38,20 @@ const ArchiveToolsPage = lazy(() =>
 const ConversionLandingPage = lazy(() =>
   import('./pages/ConversionLandingPage').then((m) => ({ default: m.ConversionLandingPage }))
 );
-const UpcomingCategoryPage = lazy(() =>
-  import('./pages/UpcomingCategoryPage').then((m) => ({ default: m.UpcomingCategoryPage }))
+const DocumentConverterPage = lazy(() =>
+  import('./components/converters/documents/DocumentConverterPage').then((m) => ({
+    default: m.DocumentConverterPage,
+  }))
+);
+const AudioConverterPage = lazy(() =>
+  import('./components/converters/audio/AudioConverterPage').then((m) => ({
+    default: m.AudioConverterPage,
+  }))
+);
+const VideoConverterPage = lazy(() =>
+  import('./components/converters/video/VideoConverterPage').then((m) => ({
+    default: m.VideoConverterPage,
+  }))
 );
 const HistoryPage = lazy(() =>
   import('./pages/HistoryPage').then((m) => ({ default: m.HistoryPage }))
@@ -269,13 +281,35 @@ export default function App() {
         );
 
       case 'documents':
+        return (
+          <DocumentConverterPage
+            launchIntent={effectiveIntent}
+            onConsumeIntent={handleConsumeIntent}
+            onAddHistory={addHistoryEntry}
+            onNotify={pushToast}
+            onFileDetected={handleFileDetected}
+          />
+        );
+
       case 'audio':
+        return (
+          <AudioConverterPage
+            launchIntent={effectiveIntent}
+            onConsumeIntent={handleConsumeIntent}
+            onAddHistory={addHistoryEntry}
+            onNotify={pushToast}
+            onFileDetected={handleFileDetected}
+          />
+        );
+
       case 'video':
         return (
-          <UpcomingCategoryPage
-            category={resolved.route}
-            preferences={preferences}
-            onNavigate={(route) => handleNavigate(route)}
+          <VideoConverterPage
+            launchIntent={effectiveIntent}
+            onConsumeIntent={handleConsumeIntent}
+            onAddHistory={addHistoryEntry}
+            onNotify={pushToast}
+            onFileDetected={handleFileDetected}
           />
         );
 

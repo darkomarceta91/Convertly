@@ -8,11 +8,11 @@ interface TermsPageProps {
 const SECTIONS = [
   {
     title: '1. Service overview',
-    body: 'CONVERTLY provides browser-based file conversion utilities for supported image, PDF, and ZIP archive formats. Features labeled "Coming soon" (Office documents, audio, and video) are roadmap previews and are not currently active.',
+    body: 'CONVERTLY provides browser-based file conversion utilities for supported image, PDF, document (DOCX, TXT, HTML, RTF), audio (MP3, WAV, OGG, FLAC), video (MP4, WEBM, GIF), and ZIP archive formats.',
   },
   {
     title: '2. Local processing & your files',
-    body: 'All currently available tools run directly inside your web browser. You retain full ownership, copyright, and responsibility for every file you select, convert, or download. You must only process files you have the legal right to use and modify.',
+    body: 'All active tools run directly inside your web browser (with single-threaded FFmpeg.wasm running in a local Web Worker for audio and video). You retain full ownership, copyright, and responsibility for every file you select, convert, or download. You must only process files you have the legal right to use and modify.',
   },
   {
     title: '3. Acceptable use',
@@ -20,11 +20,11 @@ const SECTIONS = [
   },
   {
     title: '4. Conversion accuracy & backups',
-    body: 'Format conversion can alter compression, color spaces, transparency, or multi-frame metadata (for example, flattening alpha onto white when converting PNG to JPG, or extracting the first frame of a multi-page TIFF). Always inspect output files and retain backups of critical originals before discarding them.',
+    body: 'Format conversion can alter compression, color spaces, transparency, document layout, or codec metadata (for example, flattening alpha onto white when converting PNG to JPG, simplifying Word headers/floating objects in DOCX-to-PDF, or re-encoding audio/video streams). Always inspect output files and retain backups of critical originals before discarding them.',
   },
   {
     title: '5. Browser limitations & availability',
-    body: 'Performance and maximum file sizes depend on your device memory and browser capabilities. Some formats such as AVIF depend on native browser encoder support. CONVERTLY is provided on an "as is" and "as available" basis without warranties of uninterrupted operation.',
+    body: 'Performance and maximum file sizes depend on your device memory and browser capabilities. Some formats such as AVIF depend on native browser encoder support, and large audio/video transcodes may be constrained by browser RAM. CONVERTLY is provided on an "as is" and "as available" basis without warranties of uninterrupted operation.',
   },
   {
     title: '6. Limitation of liability',

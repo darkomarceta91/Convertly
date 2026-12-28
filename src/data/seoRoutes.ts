@@ -56,7 +56,7 @@ export const STATIC_ROUTES: StaticRouteSeo[] = [
     path: '/images',
     title: 'Image Converter — JPG, PNG, WEBP & More | CONVERTLY',
     description:
-      'Convert JPG, PNG, WEBP, AVIF, BMP, TIFF, ICO, GIF, and PDF images locally in your browser with quality presets and before/after comparison.',
+      'Convert JPG, PNG, WEBP, AVIF, HEIC, BMP, TIFF, ICO, GIF, and PDF images locally in your browser with quality presets and before/after comparison.',
     indexable: true,
     breadcrumbLabel: 'Image Converter',
   },
@@ -101,28 +101,28 @@ export const STATIC_ROUTES: StaticRouteSeo[] = [
   {
     route: 'documents',
     path: '/documents',
-    title: 'Document Converter (Coming Soon) | CONVERTLY',
+    title: 'Document Converter — DOCX, TXT, HTML, RTF & PDF | CONVERTLY',
     description:
-      'Planned Office document conversion roadmap for CONVERTLY. Not yet available for browser processing.',
-    indexable: false,
+      'Convert DOCX, TXT, HTML, RTF, and PDF documents directly in your browser. Free, private, zero uploads, and no sign-up required.',
+    indexable: true,
     breadcrumbLabel: 'Document Converter',
   },
   {
     route: 'audio',
     path: '/audio',
-    title: 'Audio Converter (Coming Soon) | CONVERTLY',
+    title: 'Audio Converter — MP3, WAV, OGG, FLAC & M4A | CONVERTLY',
     description:
-      'Planned audio conversion roadmap for CONVERTLY. Not yet available for browser processing.',
-    indexable: false,
+      'Transcode MP3, WAV, OGG, FLAC, M4A, and AAC audio files locally in your browser via FFmpeg.wasm with bitrate and sample rate controls.',
+    indexable: true,
     breadcrumbLabel: 'Audio Converter',
   },
   {
     route: 'video',
     path: '/video',
-    title: 'Video Converter (Coming Soon) | CONVERTLY',
+    title: 'Video Converter — MP4, WEBM, MOV, MKV & GIF | CONVERTLY',
     description:
-      'Planned video conversion roadmap for CONVERTLY. Not yet available for browser processing.',
-    indexable: false,
+      'Convert MP4, WEBM, MOV, MKV, and AVI videos locally in your browser using FFmpeg.wasm. Adjust resolution, quality, FPS, audio, or export GIFs.',
+    indexable: true,
     breadcrumbLabel: 'Video Converter',
   },
   {
@@ -425,7 +425,75 @@ export const CONVERSION_PAGES: ConversionLandingSpec[] = [
           'Yes. PNG stores raster pixels losslessly with smaller web-friendly file sizes than uncompressed TIFF.',
       },
     ],
-    relatedSlugs: ['/bmp-to-png', '/png-to-webp', '/png-to-jpg', '/jpg-to-png'],
+    relatedSlugs: ['/heic-to-jpg', '/bmp-to-png', '/png-to-webp', '/png-to-jpg'],
+    imageTargetFormat: 'png',
+  },
+  {
+    slug: '/heic-to-jpg',
+    category: 'images',
+    label: 'HEIC to JPG',
+    fromLabel: 'HEIC',
+    toLabel: 'JPG',
+    title: 'HEIC to JPG Converter — Convert iPhone Photos Locally | CONVERTLY',
+    description:
+      'Convert HEIC and HEIF photos from iPhone or iPad to universal JPG directly in your browser. Zero uploads, private decoding powered by libheif.',
+    h1: 'HEIC to JPG Converter',
+    intro:
+      'Turn Apple HEIC and HEIF images into universally compatible JPG photos without uploading personal pictures to a remote server.',
+    highlights: [
+      'Real client-side HEIC/HEIF decoding powered by libheif (with native Safari fast path)',
+      'Supports modern iPhone photos, batch conversion, resizing, and quality sliders',
+      '100% private — your photos never leave your device memory',
+    ],
+    processingNote:
+      'Decoded and re-encoded entirely inside your browser. Native HEIC decoding is used when supported; otherwise the local libheif decoder runs automatically.',
+    faq: [
+      {
+        question: 'Does HEIC to JPG work in Chrome, Firefox, and Edge?',
+        answer:
+          'Yes. CONVERTLY automatically loads a local libheif decoder whenever your browser does not natively decode HEIC/HEIF images.',
+      },
+      {
+        question: 'Are my iPhone photos uploaded to any server?',
+        answer:
+          'No. All HEIC decoding and JPG conversion happen locally inside your browser tab.',
+      },
+    ],
+    relatedSlugs: ['/heic-to-png', '/webp-to-jpg', '/jpg-to-png', '/images-to-pdf'],
+    imageTargetFormat: 'jpeg',
+  },
+  {
+    slug: '/heic-to-png',
+    category: 'images',
+    label: 'HEIC to PNG',
+    fromLabel: 'HEIC',
+    toLabel: 'PNG',
+    title: 'HEIC to PNG Converter — Lossless Browser Export | CONVERTLY',
+    description:
+      'Convert HEIC and HEIF photos to lossless PNG directly in your browser. Fast, private, zero uploads, and ready for editing.',
+    h1: 'HEIC to PNG Converter',
+    intro:
+      'Export HEIC and HEIF images to lossless PNG files inside your browser so they open reliably in any editor, browser, or workflow.',
+    highlights: [
+      'Zero additional JPEG compression artifacts after decoding HEIC',
+      'Works across Chrome, Firefox, Edge, Safari, and mobile browsers',
+      'Batch convert multiple photos with instant local preview',
+    ],
+    processingNote:
+      'Processed strictly in browser memory with no remote uploads or account required.',
+    faq: [
+      {
+        question: 'Should I pick JPG or PNG when converting HEIC?',
+        answer:
+          'Choose JPG for smaller photo files with broad compatibility, or PNG for lossless editing and archival exports.',
+      },
+      {
+        question: 'Does it support .heif and .hif files as well?',
+        answer:
+          'Yes. .heic, .heif, and .hif files are detected automatically by both file extension and container signature.',
+      },
+    ],
+    relatedSlugs: ['/heic-to-jpg', '/png-to-webp', '/tiff-to-png', '/images-to-pdf'],
     imageTargetFormat: 'png',
   },
   {
@@ -611,7 +679,7 @@ export const CONVERSION_PAGES: ConversionLandingSpec[] = [
     toLabel: 'PDF',
     title: 'Images to PDF Converter — Combine Photos to PDF | CONVERTLY',
     description:
-      'Combine JPG, PNG, WEBP, BMP, or TIFF images into one ordered PDF document in your browser. Set A4, Letter, or original page sizing.',
+      'Combine JPG, PNG, WEBP, HEIC, BMP, or TIFF images into one ordered PDF document in your browser. Set A4, Letter, or original page sizing.',
     h1: 'Images to PDF Converter',
     intro:
       'Assemble multiple images into a polished, multi-page PDF document. Reorder pages, pick A4, Letter, or original image dimensions, and customize margins and orientation.',
@@ -626,7 +694,7 @@ export const CONVERSION_PAGES: ConversionLandingSpec[] = [
       {
         question: 'Which image formats can I combine into a PDF?',
         answer:
-          'You can mix JPG, PNG, WEBP, AVIF, BMP, TIFF, ICO, and GIF files in a single PDF document.',
+          'You can mix JPG, PNG, WEBP, AVIF, HEIC, BMP, TIFF, ICO, and GIF files in a single PDF document.',
       },
       {
         question: 'How do I avoid cropping wide or tall photos?',

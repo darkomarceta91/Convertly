@@ -6,11 +6,13 @@ import {
   Archive,
   ArrowRight,
   ChevronDown,
+  ClipboardPaste,
   Download,
   Eye,
   Plus,
   RefreshCw,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Trash2,
   Upload,
@@ -30,25 +32,46 @@ import {
   InspectedConversionJob,
 } from '../components/ConversionInspector';
 import { FileRecognitionEvent } from '../components/FileRecognitionOverlay';
+import {
+  FileDecodingOverlay,
+  FileDecodingState,
+} from '../components/FileDecodingOverlay';
+import {
+  MultiFormatExportPanel,
+  MultiFormatResultRow,
+} from '../components/MultiFormatExportPanel';
+import { CompatibilityAndMetadataPanel } from '../components/CompatibilityAndMetadataPanel';
 import { useScrollToDownload } from '../hooks/useScrollToDownload';
 import { buildRecognitionEvent } from '../utils/recognition';
-import { extractFilesFromClipboard, isEditableTarget } from '../utils/clipboard';
+import {
+  extractFilesFromClipboard,
+  isEditableTarget,
+  readImagesFromClipboardApi,
+} from '../utils/clipboard';
 import {
   COMPRESSION_MODE_LIST,
   COMPRESSION_PRESETS,
   QuickPreset,
+  RECOMMENDATION_GOALS,
   detectDefaultGoal,
   getQuickPresets,
   getSmartRecommendation,
   matchCompressionMode,
 } from '../utils/recommendations';
+import {
+  ImageMetadataReport,
+  inspectImageMetadata,
+} from '../utils/metadata';
+import { buildImageCompatibilityDiagnostics } from '../utils/diagnostics';
 import { EASE_OUT_EXPO, SPRING_CONTROL } from '../utils/motion';
 import { IMAGE_RESIZE_PRESETS } from '../data/catalog';
 import {
   CompressionMode,
   ConversionJob,
+  ConversionResultArtifact,
   HistoryEntry,
   ImageConversionOptions,
+  ImageOutputFormat,
   RecommendationGoal,
   RouteLaunchIntent,
   UserPreferences,
@@ -59,7 +82,9 @@ import {
   formatBytes,
   formatPercentDelta,
   getFormatLabel,
+  isHeicFile,
   isSupportedImageFile,
+  isTiffFile,
   safeRevokeUrl,
   sniffFileSignature,
 } from '../utils/fileUtils';
@@ -98,6 +123,7 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
   const [isProcessing, setIsProcessing] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
   const [isZipping, setIsZipping] = useState(false);
+  const [decodingState, setDecodingState] = useState<FileDecodingState | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [compareJob, setCompareJob] = useState<ExtendedImageJob | null>(null);
   const [inspectedJobId, setInspectedJobId] = useState<string | null>(null);
@@ -107,6 +133,19 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
   const [isWindowDragging, setIsWindowDragging] = useState(false);
   const [targetSizeEnabled, setTargetSizeEnabled] = useState(false);
   const [targetSizeInput, setTargetSizeInput] = useState('1.0');
+  const [exportMode, setExportMode] = useState<'single' | 'multi'>('single');
+  const [multiFormats, setMultiFormats] = useState<ImageOutputFormat[]>(['jpeg', 'png', 'webp']);
+  const [multiQuality, setMultiQuality] = useState<Partial<Record<ImageOutputFormat, number>>>({
+    jpeg: 82,
+    webp: 82,
+    avif: 68,
+  });
+  const [multiResults, setMultiResults] = useState<Record<string, MultiFormatResultRow | undefined>>({});
+  const [isMultiRunning, setIsMultiRunning] = useState(false);
+  const [showAssistant, setShowAssistant] = useState(false);
+  const [metadataByJobId, setMetadataByJobId] = useState<Record<string, ImageMetadataReport>>({});
+  const [stripGps, setStripGps] = useState(true);
+  const [stripMetadata, setStripMetadata] = useState(true);
   const filePickerRef = useRef<HTMLInputElement | null>(null);
   const cancelRequestedRef = useRef(false);
   const dragDepthRef = useRef(0);
@@ -128,6 +167,8 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
     percentage: 75,
     icoSize: 256,
     preserveTransparency: true,
+    stripGps: true,
+    stripMetadata: true,
   });
 
   // Probe real native AVIF encoder capability once on mount
@@ -155,75 +196,103 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
       let rejectedCount = 0;
       setUploadError(null);
 
-      for (const file of incoming) {
-        if (file.size === 0) {
-          setUploadError(`"${file.name}" is empty (0 bytes) and cannot be converted.`);
-          rejectedCount += 1;
-          continue;
-        }
-        if (file.size > FILE_SIZE_LIMITS.imageBytes) {
-          const msg = `${file.name} exceeds the ${formatBytes(FILE_SIZE_LIMITS.imageBytes)} browser limit.`;
-          setUploadError(msg);
-          onNotify('error', `${file.name} is too large`, `Maximum image size is ${formatBytes(FILE_SIZE_LIMITS.imageBytes)}.`);
-          rejectedCount += 1;
-          continue;
-        }
+      const totalIncoming = incoming.length;
+      try {
+        for (let idx = 0; idx < totalIncoming; idx += 1) {
+          const file = incoming[idx];
+          if (file.size === 0) {
+            setUploadError(`"${file.name}" is empty (0 bytes) and cannot be converted.`);
+            rejectedCount += 1;
+            continue;
+          }
+          if (file.size > FILE_SIZE_LIMITS.imageBytes) {
+            const msg = `${file.name} exceeds the ${formatBytes(FILE_SIZE_LIMITS.imageBytes)} browser limit.`;
+            setUploadError(msg);
+            onNotify('error', `${file.name} is too large`, `Maximum image size is ${formatBytes(FILE_SIZE_LIMITS.imageBytes)}.`);
+            rejectedCount += 1;
+            continue;
+          }
 
-        const sniffed = await sniffFileSignature(file);
-        const valid = isSupportedImageFile(file) || sniffed.category === 'image';
-        if (!valid) {
-          rejectedCount += 1;
-          continue;
+          const sniffed = await sniffFileSignature(file);
+          const valid = isSupportedImageFile(file) || sniffed.category === 'image';
+          if (!valid) {
+            rejectedCount += 1;
+            continue;
+          }
+
+          const origFormat =
+            sniffed.detectedFormat ||
+            getFormatLabel(file.type || file.name.split('.').pop() || '');
+          const needsLoader =
+            isHeicFile(file) ||
+            isTiffFile(file) ||
+            ['HEIC', 'HEIF', 'HIF', 'TIFF', 'TIF'].includes(origFormat.toUpperCase());
+          let previewUrl: string | undefined;
+          let width: number | undefined;
+          let height: number | undefined;
+          let hasTransparency = false;
+          let note: string | undefined;
+
+          if (needsLoader) {
+            setDecodingState({
+              format: origFormat.toUpperCase(),
+              filename: file.name,
+              fileSize: file.size,
+              current: idx + 1,
+              total: totalIncoming,
+            });
+            await new Promise<void>((resolve) => {
+              requestAnimationFrame(() => window.setTimeout(resolve, 0));
+            });
+          }
+
+          try {
+            const preview = await createImagePreviewUrl(file);
+            previewUrl = preview.url;
+            width = preview.width;
+            height = preview.height;
+            hasTransparency = preview.hasTransparency;
+            note = preview.note;
+            trackedUrlsRef.current.add(previewUrl);
+          } catch (err) {
+            note = err instanceof Error ? err.message : undefined;
+          }
+
+          const targetLabel = getImageFormatMeta(options.outputFormat).label;
+          const jobId = createId('job');
+          accepted.push({
+            id: jobId,
+            file,
+            originalName: file.name,
+            originalFormat: origFormat,
+            originalSize: file.size,
+            targetFormat: targetLabel,
+            status: 'waiting',
+            progress: 0,
+            previewUrl,
+            width,
+            height,
+            hasTransparency,
+            note,
+            createdAt: Date.now(),
+          });
+          // Inspect EXIF/GPS/DPI/color mode asynchronously in the background
+          void inspectImageMetadata(file).then((report) => {
+            setMetadataByJobId((prev) => ({ ...prev, [jobId]: report }));
+          });
         }
-
-        const origFormat =
-          sniffed.detectedFormat ||
-          getFormatLabel(file.type || file.name.split('.').pop() || '');
-        let previewUrl: string | undefined;
-        let width: number | undefined;
-        let height: number | undefined;
-        let hasTransparency = false;
-        let note: string | undefined;
-
-        try {
-          const preview = await createImagePreviewUrl(file);
-          previewUrl = preview.url;
-          width = preview.width;
-          height = preview.height;
-          hasTransparency = preview.hasTransparency;
-          note = preview.note;
-          trackedUrlsRef.current.add(previewUrl);
-        } catch (err) {
-          note = err instanceof Error ? err.message : undefined;
-        }
-
-        const targetLabel = getImageFormatMeta(options.outputFormat).label;
-        accepted.push({
-          id: createId('job'),
-          file,
-          originalName: file.name,
-          originalFormat: origFormat,
-          originalSize: file.size,
-          targetFormat: targetLabel,
-          status: 'waiting',
-          progress: 0,
-          previewUrl,
-          width,
-          height,
-          hasTransparency,
-          note,
-          createdAt: Date.now(),
-        });
+      } finally {
+        setDecodingState(null);
       }
 
       if (rejectedCount > 0 && accepted.length === 0) {
         setUploadError((prev) =>
-          prev || 'Unsupported file type. Please upload JPG, JPEG, PNG, WEBP, AVIF, BMP, TIFF, ICO, or GIF images.'
+          prev || 'Unsupported file type. Please upload JPG, JPEG, PNG, WEBP, AVIF, HEIC, BMP, TIFF, ICO, or GIF images.'
         );
         onNotify(
           'warning',
           'Unsupported file type',
-          'Upload JPG, JPEG, PNG, WEBP, AVIF, BMP, TIFF, ICO, or GIF images.'
+          'Upload JPG, JPEG, PNG, WEBP, AVIF, HEIC, BMP, TIFF, ICO, or GIF images.'
         );
       } else if (rejectedCount > 0) {
         onNotify(
@@ -323,7 +392,28 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
         safeRevokeUrl(target.result.url);
         trackedUrlsRef.current.delete(target.result.url);
       }
-      return prev.filter((j) => j.id !== id);
+      const next = prev.filter((j) => j.id !== id);
+      if (next.length !== 1) {
+        setExportMode('single');
+      }
+      return next;
+    });
+    setMetadataByJobId((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setMultiResults((prev) => {
+      const entries = Object.values(prev);
+      if (entries.length === 0) return prev;
+      entries.forEach((row) => {
+        if (row?.artifact?.url) {
+          safeRevokeUrl(row.artifact.url);
+          trackedUrlsRef.current.delete(row.artifact.url);
+        }
+      });
+      return {};
     });
     setInspectedJobId((cur) => (cur === id ? null : cur));
   };
@@ -340,6 +430,15 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
         trackedUrlsRef.current.delete(j.result.url);
       }
     });
+    Object.values(multiResults).forEach((row) => {
+      if (row?.artifact?.url) {
+        safeRevokeUrl(row.artifact.url);
+        trackedUrlsRef.current.delete(row.artifact.url);
+      }
+    });
+    setMultiResults({});
+    setMetadataByJobId({});
+    setExportMode('single');
     setJobs([]);
     setInspectedJobId(null);
     setHasUserPickedGoal(false);
@@ -749,7 +848,7 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
       <input
         ref={filePickerRef}
         type="file"
-        accept=".jpg,.jpeg,.png,.webp,.avif,.bmp,.gif,.ico,.tif,.tiff,image/*"
+        accept=".jpg,.jpeg,.png,.webp,.avif,.heic,.heif,.hif,.bmp,.gif,.ico,.tif,.tiff,image/heic,image/heif,image/*"
         multiple
         onChange={(e) => {
           const files = Array.from(e.target.files || []);
@@ -820,23 +919,42 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
         <div className="space-y-3">
           <DropZone
             onFilesSelected={(files) => void addFiles(files)}
-            accept=".jpg,.jpeg,.png,.webp,.avif,.bmp,.gif,.ico,.tif,.tiff,image/*"
+            accept=".jpg,.jpeg,.png,.webp,.avif,.heic,.heif,.hif,.bmp,.gif,.ico,.tif,.tiff,image/heic,image/heif,image/*"
             title="Drop images to start converting"
             subtitle="Format, dimensions, and transparency are detected automatically. Convert single files or entire batches."
-            formatsHint="Input: JPEG · PNG · WEBP · AVIF · BMP · TIFF · GIF · ICO"
+            formatsHint="Input: JPEG · PNG · WEBP · AVIF · HEIC · BMP · TIFF · GIF · ICO"
             buttonLabel="Select images"
             invalidMessage={uploadError}
           />
-          <p className="text-[12px] text-[#888891] text-center">
-            Tip: Paste an image with{' '}
-            <kbd className="px-1.5 py-0.5 rounded-[5px] bg-black/[0.05] font-mono text-[11px] text-[#5B5B63]">
-              Ctrl/⌘ V
-            </kbd>{' '}
-            or add files with{' '}
-            <kbd className="px-1.5 py-0.5 rounded-[5px] bg-black/[0.05] font-mono text-[11px] text-[#5B5B63]">
-              Ctrl/⌘ O
-            </kbd>
-          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2.5 text-[12px] text-[#888891]">
+            <button
+              type="button"
+              onClick={() => {
+                void readImagesFromClipboardApi().then(({ files, error }) => {
+                  if (error) {
+                    setUploadError(error);
+                    onNotify('info', 'Clipboard', error);
+                    return;
+                  }
+                  if (files.length > 0) void addFiles(files);
+                });
+              }}
+              className="press-scale inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] bg-white border border-black/[0.09] text-[#111113] text-[12px] font-medium hover:bg-[#FAF9F7] shadow-control"
+            >
+              <ClipboardPaste size={13.5} className="text-[#0057FF]" />
+              <span>Paste image from clipboard</span>
+            </button>
+            <span>
+              or press{' '}
+              <kbd className="px-1.5 py-0.5 rounded-[5px] bg-black/[0.05] font-mono text-[11px] text-[#5B5B63]">
+                Ctrl/⌘ V
+              </kbd>{' '}
+              /{' '}
+              <kbd className="px-1.5 py-0.5 rounded-[5px] bg-black/[0.05] font-mono text-[11px] text-[#5B5B63]">
+                Ctrl/⌘ O
+              </kbd>
+            </span>
+          </div>
         </div>
       ) : (
         <div className="max-w-[780px] mx-auto space-y-5">
@@ -1305,71 +1423,361 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
               </div>
             </div>
 
-            {/* Output Format Selector */}
+            {/* Smart Conversion Assistant */}
+            <div className="pt-4 border-t border-black/[0.06] space-y-2.5">
+              <button
+                type="button"
+                aria-expanded={showAssistant}
+                onClick={() => setShowAssistant((v) => !v)}
+                className="w-full flex items-center justify-between gap-2 text-left py-0.5 group"
+              >
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[#111113] group-hover:text-[#0057FF] transition-colors">
+                  <Sparkles size={13.5} className="text-[#0057FF]" />
+                  <span>Smart conversion assistant</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[#888891]">
+                  <span>Goal: {RECOMMENDATION_GOALS.find((g) => g.id === recGoal)?.label || recGoal}</span>
+                  <ChevronDown
+                    size={14}
+                    className={`transition-transform duration-200 ${showAssistant ? 'rotate-180' : ''}`}
+                  />
+                </span>
+              </button>
+
+              <AnimatePresence initial={false}>
+                {showAssistant && (
+                  <motion.div
+                    key="smart-assistant-panel"
+                    initial={{ opacity: 0, y: -4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.2, ease: EASE_OUT_EXPO }}
+                    className="rounded-[12px] bg-[#FAF9F7] border border-black/[0.06] p-3.5 space-y-3"
+                  >
+                    <p className="text-[12px] text-[#5B5B63]">
+                      What do you want to achieve with this file?
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {RECOMMENDATION_GOALS.map((g) => {
+                        const active = recGoal === g.id;
+                        return (
+                          <button
+                            key={g.id}
+                            type="button"
+                            onClick={() => {
+                              setHasUserPickedGoal(true);
+                              setRecGoal(g.id);
+                            }}
+                            className={`press-scale px-2.5 py-1.5 rounded-[8px] text-[11.5px] font-medium transition-colors ${
+                              active
+                                ? 'bg-[#0057FF] text-white'
+                                : 'bg-white border border-black/[0.08] text-[#42424A] hover:border-black/[0.16]'
+                            }`}
+                          >
+                            {g.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="rounded-[10px] bg-white border border-black/[0.06] p-3 flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-1 min-w-0 flex-1">
+                        <p className="text-[12px] font-semibold text-[#111113]">
+                          Recommended: <span className="font-mono text-[#0057FF]">{recommendation.label}</span>
+                          {recommendation.quality ? ` · ${recommendation.quality}% quality` : ''}
+                        </p>
+                        <p className="text-[11.5px] text-[#5B5B63] leading-snug">
+                          {recommendation.reason}
+                        </p>
+                        {recommendation.warning && (
+                          <p className="text-[11px] text-[#B45309] leading-snug">
+                            {recommendation.warning}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExportMode('single');
+                          applyRecommendation();
+                        }}
+                        className="press-scale px-3 py-1.5 rounded-[8px] bg-[#EEF4FF] text-[#0057FF] text-[12px] font-semibold hover:bg-[#0057FF] hover:text-white transition-colors whitespace-nowrap shrink-0"
+                      >
+                        Apply
+                      </button>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+
+            {/* Output Format Selector: Single vs Multiple Formats */}
             <div className="pt-4 border-t border-black/[0.06]">
-              <div className="flex items-center justify-between gap-2 mb-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <label className="text-[12.5px] font-semibold text-[#111113]">
                   Convert to
                 </label>
-                {!isRecommendationApplied && (
-                  <button
-                    type="button"
-                    onClick={applyRecommendation}
-                    title={recommendation.reason}
-                    className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[#0057FF] hover:text-[#0046D5] transition-colors whitespace-nowrap"
-                  >
-                    <span>Suggest {recommendation.label}</span>
-                    <ArrowRight size={11.5} strokeWidth={2.2} />
-                  </button>
-                )}
+
+                <div className="flex items-center gap-2">
+                  {jobs.length === 1 && (
+                    <div className="inline-flex items-center gap-0.5 p-0.5 rounded-[8px] bg-[#F2F1EE] text-[11.5px]">
+                      <button
+                        type="button"
+                        onClick={() => setExportMode('single')}
+                        className={`px-2.5 py-1 rounded-[6px] font-medium transition-colors ${
+                          exportMode === 'single'
+                            ? 'bg-white text-[#111113] shadow-control'
+                            : 'text-[#5B5B63] hover:text-[#111113]'
+                        }`}
+                      >
+                        Single
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExportMode('multi')}
+                        className={`px-2.5 py-1 rounded-[6px] font-medium transition-colors ${
+                          exportMode === 'multi'
+                            ? 'bg-white text-[#111113] shadow-control'
+                            : 'text-[#5B5B63] hover:text-[#111113]'
+                        }`}
+                      >
+                        Multiple formats
+                      </button>
+                    </div>
+                  )}
+
+                  {exportMode === 'single' && !isRecommendationApplied && (
+                    <button
+                      type="button"
+                      onClick={applyRecommendation}
+                      title={recommendation.reason}
+                      className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[#0057FF] hover:text-[#0046D5] transition-colors whitespace-nowrap"
+                    >
+                      <span>Suggest {recommendation.label}</span>
+                      <ArrowRight size={11.5} strokeWidth={2.2} />
+                    </button>
+                  )}
+                </div>
               </div>
-              <FormatSelector
-                formats={IMAGE_OUTPUT_FORMATS}
-                value={options.outputFormat}
-                avifSupported={avifSupported}
-                hasTransparentSource={anyHasTransparency}
-                onChange={(nextFmt) => setOptions((prev) => ({ ...prev, outputFormat: nextFmt }))}
-              />
 
-              {avifSupported === false && (
-                <p className="mt-2.5 text-[11.5px] text-[#888891]">
-                  AVIF encoding is unavailable in this browser engine. All other formats work locally.
-                </p>
-              )}
-
-              {alphaWarning ? (
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] bg-[#FFFBEB] border border-[#FDE68A] px-3.5 py-2.5 text-[12px] text-[#92400E] leading-relaxed">
-                  <div className="flex items-start gap-2 min-w-0 flex-1">
-                    <AlertTriangle size={14} className="shrink-0 mt-0.5 text-[#D97706]" />
-                    <p>
-                      {currentMeta.label} cannot preserve transparency; transparent areas will be filled with white.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setOptions((prev) => ({ ...prev, outputFormat: 'webp' }))}
-                    className="press-scale px-2.5 py-1 rounded-[7px] bg-white border border-[#F5DDA3] text-[#92400E] text-[11.5px] font-semibold hover:bg-[#FEF3C7] whitespace-nowrap shrink-0"
-                  >
-                    Switch to WEBP
-                  </button>
-                </div>
-              ) : options.outputFormat === 'gif' ? (
-                <div className="mt-3 flex items-start gap-2 rounded-[10px] bg-[#FAF9F7] border border-black/[0.07] px-3.5 py-2.5 text-[12px] text-[#5B5B63] leading-relaxed">
-                  <AlertTriangle size={13.5} className="shrink-0 mt-0.5 text-[#D97706]" />
-                  <p>GIF reduces images to a 256-color palette, which can simplify photographic gradients.</p>
-                </div>
-              ) : options.outputFormat === 'ico' ? (
-                <p className="mt-2.5 text-[12px] text-[#6B6B74]">
-                  Output will be scaled down to fit inside {options.icoSize || 256}×{options.icoSize || 256} px for icon compatibility.
-                </p>
-              ) : options.outputFormat === 'bmp' ? (
-                <p className="mt-2.5 text-[12px] text-[#6B6B74]">
-                  BMP is uncompressed, so output files are typically much larger than JPG or WEBP.
-                </p>
+              {exportMode === 'multi' && jobs.length === 1 ? (
+                <MultiFormatExportPanel
+                  sourceWidth={jobs[0].width}
+                  sourceHeight={jobs[0].height}
+                  originalSize={jobs[0].originalSize}
+                  selectedFormats={multiFormats}
+                  qualityByFormat={multiQuality}
+                  avifSupported={avifSupported}
+                  results={multiResults}
+                  isRunning={isMultiRunning}
+                  isZipping={isZipping}
+                  onToggleFormat={(fmt) => {
+                    setMultiFormats((prev) =>
+                      prev.includes(fmt) ? prev.filter((f) => f !== fmt) : [...prev, fmt]
+                    );
+                    setMultiResults((prev) => {
+                      const next = { ...prev };
+                      delete next[fmt];
+                      return next;
+                    });
+                  }}
+                  onSelectAllSupported={() => {
+                    const all = IMAGE_OUTPUT_FORMATS.filter(
+                      (f) => !(f.id === 'avif' && avifSupported === false)
+                    ).map((f) => f.id);
+                    setMultiFormats(all);
+                  }}
+                  onClearSelection={() => setMultiFormats([])}
+                  onChangeFormatQuality={(fmt, q) =>
+                    setMultiQuality((prev) => ({ ...prev, [fmt]: q }))
+                  }
+                  onRunExport={() => {
+                    const targetJob = jobs[0];
+                    if (!targetJob || isMultiRunning || multiFormats.length === 0) return;
+                    setIsMultiRunning(true);
+                    void (async () => {
+                      try {
+                        for (const fmt of multiFormats) {
+                          const existing = multiResults[fmt];
+                          if (existing?.artifact?.url) {
+                            safeRevokeUrl(existing.artifact.url);
+                            trackedUrlsRef.current.delete(existing.artifact.url);
+                          }
+                          setMultiResults((prev) => ({
+                            ...prev,
+                            [fmt]: { format: fmt, status: 'processing', progress: 10 },
+                          }));
+                          try {
+                            const perFormatOptions: ImageConversionOptions = {
+                              ...options,
+                              outputFormat: fmt,
+                              quality: multiQuality[fmt] ?? options.quality,
+                              stripGps,
+                              stripMetadata,
+                            };
+                            const outcome = await convertImageFile(
+                              targetJob.file,
+                              perFormatOptions,
+                              (pct) => {
+                                setMultiResults((prev) => ({
+                                  ...prev,
+                                  [fmt]: { format: fmt, status: 'processing', progress: pct },
+                                }));
+                              }
+                            );
+                            trackedUrlsRef.current.add(outcome.artifact.url);
+                            setMultiResults((prev) => ({
+                              ...prev,
+                              [fmt]: {
+                                format: fmt,
+                                status: 'completed',
+                                progress: 100,
+                                artifact: outcome.artifact,
+                              },
+                            }));
+                            onAddHistory({
+                              originalName: targetJob.originalName,
+                              sourceFormat: targetJob.originalFormat,
+                              targetFormat: outcome.artifact.format,
+                              status: 'completed',
+                              originalSize: targetJob.originalSize,
+                              resultSize: outcome.artifact.size,
+                              tool: 'Multi-Format Export',
+                            });
+                          } catch (err) {
+                            const msg =
+                              err instanceof Error ? err.message : 'Conversion failed.';
+                            setMultiResults((prev) => ({
+                              ...prev,
+                              [fmt]: {
+                                format: fmt,
+                                status: 'failed',
+                                progress: 0,
+                                error: msg,
+                              },
+                            }));
+                          }
+                        }
+                        onNotify(
+                          'success',
+                          'Multi-format export complete',
+                          'Download individual files or bundle everything into a ZIP.'
+                        );
+                      } finally {
+                        setIsMultiRunning(false);
+                      }
+                    })();
+                  }}
+                  onDownloadOne={(artifact) => downloadArtifact(artifact)}
+                  onDownloadAllZip={() => {
+                    const artifacts = multiFormats
+                      .map((fmt) => multiResults[fmt]?.artifact)
+                      .filter((a): a is ConversionResultArtifact => Boolean(a));
+                    if (artifacts.length === 0 || isZipping) return;
+                    setIsZipping(true);
+                    const base = jobs[0].originalName.replace(/\.[^.]+$/, '');
+                    void downloadArtifactsAsZip(artifacts, `${base}_all_formats.zip`)
+                      .then((zip) => safeRevokeUrl(zip.url))
+                      .catch((err) => {
+                        onNotify(
+                          'error',
+                          'ZIP failed',
+                          err instanceof Error ? err.message : 'Unable to bundle ZIP.'
+                        );
+                      })
+                      .finally(() => setIsZipping(false));
+                  }}
+                />
               ) : (
-                <p className="mt-2.5 text-[12px] text-[#888891]">{currentMeta.note}</p>
+                <>
+                  <FormatSelector
+                    formats={IMAGE_OUTPUT_FORMATS}
+                    value={options.outputFormat}
+                    avifSupported={avifSupported}
+                    hasTransparentSource={anyHasTransparency}
+                    onChange={(nextFmt) => setOptions((prev) => ({ ...prev, outputFormat: nextFmt }))}
+                  />
+
+                  {avifSupported === false && (
+                    <p className="mt-2.5 text-[11.5px] text-[#888891]">
+                      AVIF encoding is unavailable in this browser engine. All other formats work locally.
+                    </p>
+                  )}
+
+                  {alphaWarning ? (
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] bg-[#FFFBEB] border border-[#FDE68A] px-3.5 py-2.5 text-[12px] text-[#92400E] leading-relaxed">
+                      <div className="flex items-start gap-2 min-w-0 flex-1">
+                        <AlertTriangle size={14} className="shrink-0 mt-0.5 text-[#D97706]" />
+                        <p>
+                          {currentMeta.label} cannot preserve transparency; transparent areas will be filled with white.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setOptions((prev) => ({ ...prev, outputFormat: 'webp' }))}
+                        className="press-scale px-2.5 py-1 rounded-[7px] bg-white border border-[#F5DDA3] text-[#92400E] text-[11.5px] font-semibold hover:bg-[#FEF3C7] whitespace-nowrap shrink-0"
+                      >
+                        Switch to WEBP
+                      </button>
+                    </div>
+                  ) : options.outputFormat === 'gif' ? (
+                    <div className="mt-3 flex items-start gap-2 rounded-[10px] bg-[#FAF9F7] border border-black/[0.07] px-3.5 py-2.5 text-[12px] text-[#5B5B63] leading-relaxed">
+                      <AlertTriangle size={13.5} className="shrink-0 mt-0.5 text-[#D97706]" />
+                      <p>GIF reduces images to a 256-color palette, which can simplify photographic gradients.</p>
+                    </div>
+                  ) : options.outputFormat === 'ico' ? (
+                    <p className="mt-2.5 text-[12px] text-[#6B6B74]">
+                      Output will be scaled down to fit inside {options.icoSize || 256}×{options.icoSize || 256} px for icon compatibility.
+                    </p>
+                  ) : options.outputFormat === 'bmp' ? (
+                    <p className="mt-2.5 text-[12px] text-[#6B6B74]">
+                      BMP is uncompressed, so output files are typically much larger than JPG or WEBP.
+                    </p>
+                  ) : (
+                    <p className="mt-2.5 text-[12px] text-[#888891]">{currentMeta.note}</p>
+                  )}
+                </>
               )}
             </div>
+
+            {/* Compatibility Checker & Metadata Privacy Panel */}
+            {jobs.length > 0 && (
+              <CompatibilityAndMetadataPanel
+                originalFormat={jobs[0].originalFormat}
+                mimeType={jobs[0].file.type || 'unknown'}
+                width={jobs[0].width}
+                height={jobs[0].height}
+                hasTransparency={jobs[0].hasTransparency}
+                metadata={metadataByJobId[jobs[0].id] || null}
+                diagnostics={buildImageCompatibilityDiagnostics({
+                  filename: jobs[0].originalName,
+                  originalFormat: jobs[0].originalFormat,
+                  originalSize: jobs[0].originalSize,
+                  width: jobs[0].width,
+                  height: jobs[0].height,
+                  hasTransparency: jobs[0].hasTransparency,
+                  metadata: metadataByJobId[jobs[0].id] || null,
+                  outputFormat: options.outputFormat,
+                  targetSupportsTransparency: currentMeta.supportsTransparency,
+                  resizeMode: options.resizeMode,
+                  targetWidth: options.width,
+                  targetHeight: options.height,
+                  percentage: options.percentage,
+                  maintainAspectRatio: options.maintainAspectRatio,
+                  printGoalSelected: recGoal === 'print',
+                })}
+                stripGps={stripGps}
+                stripMetadata={stripMetadata}
+                onChangeStripGps={(next) => {
+                  setStripGps(next);
+                  setOptions((prev) => ({ ...prev, stripGps: next }));
+                }}
+                onChangeStripMetadata={(next) => {
+                  setStripMetadata(next);
+                  setOptions((prev) => ({ ...prev, stripMetadata: next }));
+                }}
+              />
+            )}
 
             {/* Collapsible Advanced Settings (Progressive Disclosure) */}
             <div className="pt-4 border-t border-black/[0.06]">
@@ -1665,34 +2073,85 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
                 )}
 
                 {options.resizeMode === 'preset' && (
-                  <div className="space-y-1 pt-1 animate-fade-in">
-                    {IMAGE_RESIZE_PRESETS.map((preset) => {
-                      const active =
-                        options.width === preset.width && options.height === preset.height;
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() =>
-                            setOptions((prev) => ({
-                              ...prev,
-                              width: preset.width,
-                              height: preset.height,
-                            }))
-                          }
-                          className={`w-full flex items-center justify-between px-3 py-2 rounded-[9px] text-[12.5px] transition-all ${
-                            active
-                              ? 'bg-[#EEF4FF] text-[#0057FF] font-semibold shadow-[0_0_0_1px_rgba(0,87,255,0.28)]'
-                              : 'text-[#111113] hover:bg-[#F4F3F0]'
-                          }`}
-                        >
-                          <span className="font-mono tabular-nums">{preset.label}</span>
-                          <span className="text-[11.5px] font-normal text-[#888891]">{preset.note}</span>
-                        </button>
-                      );
-                    })}
+                  <div className="space-y-3 pt-1 animate-fade-in">
+                    {(['Instagram', 'Facebook', 'YouTube', 'Website'] as const).map((group) => (
+                      <div key={group} className="space-y-1">
+                        <p className="text-[10.5px] font-semibold uppercase tracking-[0.05em] text-[#888891] px-1">
+                          {group}
+                        </p>
+                        {IMAGE_RESIZE_PRESETS.filter((p) => p.group === group).map((preset) => {
+                          const active =
+                            options.width === preset.width && options.height === preset.height;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() =>
+                                setOptions((prev) => ({
+                                  ...prev,
+                                  width: preset.width,
+                                  height: preset.height,
+                                }))
+                              }
+                              className={`w-full flex items-center justify-between px-3 py-2 rounded-[9px] text-[12.5px] transition-all ${
+                                active
+                                  ? 'bg-[#EEF4FF] text-[#0057FF] font-semibold shadow-[0_0_0_1px_rgba(0,87,255,0.28)]'
+                                  : 'text-[#111113] hover:bg-[#F4F3F0]'
+                              }`}
+                            >
+                              <span className="font-mono tabular-nums">{preset.label}</span>
+                              <span className="text-[11.5px] font-normal text-[#888891]">{preset.note}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ))}
                   </div>
                 )}
+
+                {jobs[0]?.width && jobs[0]?.height && options.resizeMode !== 'original' && (() => {
+                  const sw = jobs[0].width!;
+                  const sh = jobs[0].height!;
+                  let outW = sw;
+                  let outH = sh;
+                  if (options.resizeMode === 'percentage' && options.percentage) {
+                    const s = Math.max(0.05, Math.min(3, options.percentage / 100));
+                    outW = Math.max(1, Math.round(sw * s));
+                    outH = Math.max(1, Math.round(sh * s));
+                  } else if (options.width || options.height) {
+                    if (options.maintainAspectRatio) {
+                      const ratio = sw / sh;
+                      if (options.width && options.height) {
+                        const s = Math.min(options.width / sw, options.height / sh);
+                        outW = Math.max(1, Math.round(sw * s));
+                        outH = Math.max(1, Math.round(sh * s));
+                      } else if (options.width) {
+                        outW = options.width;
+                        outH = Math.max(1, Math.round(options.width / ratio));
+                      } else if (options.height) {
+                        outH = options.height;
+                        outW = Math.max(1, Math.round(options.height * ratio));
+                      }
+                    } else {
+                      outW = options.width || sw;
+                      outH = options.height || sh;
+                    }
+                  }
+                  const upscaling = outW > sw || outH > sh;
+                  return (
+                    <div className="space-y-1.5 pt-1">
+                      <p className="text-[11.5px] font-mono text-[#5B5B63] tabular-nums">
+                        {sw}×{sh} → <strong className={upscaling ? 'text-[#B45309]' : 'text-[#0057FF]'}>{outW}×{outH} px</strong>
+                      </p>
+                      {upscaling && (
+                        <p className="flex items-start gap-1.5 text-[11.5px] text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-[8px] px-2.5 py-1.5">
+                          <AlertTriangle size={12.5} className="shrink-0 mt-0.5 text-[#D97706]" />
+                          <span>Enlarging beyond original resolution may reduce sharpness.</span>
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             )}
                 </motion.div>
@@ -1700,7 +2159,8 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
               </AnimatePresence>
             </div>
 
-            {/* Convert CTA */}
+            {/* Convert CTA (hidden when Multi-Format panel owns its own export button) */}
+            {!(exportMode === 'multi' && jobs.length === 1) && (
             <div className="pt-2 space-y-2">
               <button
                 type="button"
@@ -1744,6 +2204,7 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
                 </p>
               )}
             </div>
+            )}
           </div>
           </motion.section>
 
@@ -1830,6 +2291,8 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
         hasTransparency={Boolean(compareJob?.hasTransparency)}
         onClose={() => setCompareJob(null)}
       />
+
+      <FileDecodingOverlay state={decodingState} />
     </div>
   );
 };

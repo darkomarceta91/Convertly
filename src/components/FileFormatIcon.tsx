@@ -12,7 +12,7 @@ function getFormatStyle(fmt: string): {
   fold: string;
 } {
   const f = fmt.toUpperCase();
-  if (['JPG', 'JPEG', 'PNG', 'WEBP', 'AVIF', 'BMP', 'ICO', 'TIFF', 'TIF', 'IMG', 'OPT'].includes(f)) {
+  if (['JPG', 'JPEG', 'PNG', 'WEBP', 'AVIF', 'HEIC', 'HEIF', 'HIF', 'BMP', 'ICO', 'TIFF', 'TIF', 'IMG', 'OPT'].includes(f)) {
     return { accent: '#0057FF', tint: '#EEF4FF', fold: '#D2E1FF' };
   }
   if (f === 'PDF') {
@@ -21,10 +21,13 @@ function getFormatStyle(fmt: string): {
   if (['ZIP', 'RAR', '7Z', 'TAR', 'GZ', 'ARCHIVE'].includes(f)) {
     return { accent: '#6D28D9', tint: '#F7F4FF', fold: '#E5DCFD' };
   }
-  if (['MP3', 'WAV', 'M4A', 'FLAC', 'AUDIO'].includes(f)) {
+  if (['DOCX', 'DOC', 'TXT', 'HTML', 'HTM', 'RTF', 'DOCS'].includes(f)) {
+    return { accent: '#1D4ED8', tint: '#EFF6FF', fold: '#DBEAFE' };
+  }
+  if (['MP3', 'WAV', 'M4A', 'FLAC', 'OGG', 'OGA', 'AAC', 'AUDIO'].includes(f)) {
     return { accent: '#C2410C', tint: '#FFF8F1', fold: '#FDE4CA' };
   }
-  if (['MP4', 'MOV', 'WEBM', 'GIF', 'VIDEO'].includes(f)) {
+  if (['MP4', 'MOV', 'WEBM', 'MKV', 'AVI', 'M4V', 'GIF', 'VIDEO'].includes(f)) {
     return { accent: '#15803D', tint: '#F3FCF6', fold: '#D3F4DE' };
   }
   return { accent: '#4B5563', tint: '#F7F7F9', fold: '#E4E4E9' };

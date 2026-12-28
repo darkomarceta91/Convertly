@@ -200,7 +200,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             Optional processing backend adapter
           </h2>
           <p className="text-[13px] text-[#5B5B63] mt-1 leading-relaxed">
-            Images, PDF Tools, and ZIP Archives require no server. This optional field is reserved for future self-hosted LibreOffice or FFmpeg conversion endpoints.
+            Images, PDF Tools, Documents, Audio, Video, and ZIP Archives all run locally in your browser with no server required. This optional field is unused by active local converters and reserved for potential custom endpoints.
           </p>
         </div>
 
@@ -218,7 +218,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           />
           <p className="mt-2 text-[12px] text-[#888891]">
             {activeEndpoint
-              ? `Current adapter URL: ${activeEndpoint} (future tools remain disabled in this build)`
+              ? `Current adapter URL: ${activeEndpoint} (unused by active local browser converters)`
               : 'Not configured — running 100% locally in your browser.'}
           </p>
         </div>

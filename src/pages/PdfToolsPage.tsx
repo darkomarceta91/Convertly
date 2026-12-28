@@ -19,6 +19,10 @@ import {
 import { DropZone } from '../components/DropZone';
 import { FileFormatIcon } from '../components/FileFormatIcon';
 import { FileRecognitionEvent } from '../components/FileRecognitionOverlay';
+import {
+  FileDecodingOverlay,
+  FileDecodingState,
+} from '../components/FileDecodingOverlay';
 import { useScrollToDownload } from '../hooks/useScrollToDownload';
 import { buildRecognitionEvent } from '../utils/recognition';
 import { SPRING_CONTROL } from '../utils/motion';
@@ -37,8 +41,10 @@ import {
   createId,
   formatBytes,
   formatPercentDelta,
+  isHeicFile,
   isPdfFile,
   isSupportedImageFile,
+  isTiffFile,
   safeRevokeUrl,
   sniffFileSignature,
 } from '../utils/fileUtils';
@@ -102,6 +108,9 @@ export const PdfToolsPage: React.FC<PdfToolsPageProps> = ({
   const [activeTool, setActiveTool] = useState<PdfSubTool>('pdf-to-images');
   const [isWorking, setIsWorking] = useState(false);
   const [isZipping, setIsZipping] = useState(false);
+  const [decodingState, setDecodingState] = useState<FileDecodingState | null>(null);
+  const [draggedOrgIndex, setDraggedOrgIndex] = useState<number | null>(null);
+  const [dragOverOrgIndex, setDragOverOrgIndex] = useState<number | null>(null);
   const [progress, setProgress] = useState(0);
   const [progressLabel, setProgressLabel] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -254,38 +263,61 @@ export const PdfToolsPage: React.FC<PdfToolsPageProps> = ({
     setErrorMsg(null);
     const next: OrderedImageItem[] = [];
     const rejected: string[] = [];
-    for (const file of files) {
-      if (file.size === 0) {
-        rejected.push(`"${file.name}" (empty file)`);
-        continue;
+    try {
+      for (let idx = 0; idx < files.length; idx += 1) {
+        const file = files[idx];
+        if (file.size === 0) {
+          rejected.push(`"${file.name}" (empty file)`);
+          continue;
+        }
+        if (file.size > FILE_SIZE_LIMITS.imageBytes) {
+          rejected.push(`"${file.name}" (exceeds ${formatBytes(FILE_SIZE_LIMITS.imageBytes)})`);
+          continue;
+        }
+        if (!(await isActualImageFile(file))) {
+          rejected.push(`"${file.name}" (unsupported format)`);
+          continue;
+        }
+        const sniffed = await sniffFileSignature(file);
+        const fmt = (sniffed.detectedFormat || 'IMAGE').toUpperCase();
+        const needsLoader =
+          isHeicFile(file) ||
+          isTiffFile(file) ||
+          ['HEIC', 'HEIF', 'HIF', 'TIFF', 'TIF'].includes(fmt);
+        if (needsLoader) {
+          setDecodingState({
+            format: fmt,
+            filename: file.name,
+            fileSize: file.size,
+            current: idx + 1,
+            total: files.length,
+          });
+          await new Promise<void>((resolve) => {
+            requestAnimationFrame(() => window.setTimeout(resolve, 0));
+          });
+        }
+        let previewUrl: string | undefined;
+        let width: number | undefined;
+        let height: number | undefined;
+        try {
+          const preview = await createImagePreviewUrl(file);
+          previewUrl = preview.url;
+          width = preview.width;
+          height = preview.height;
+          trackUrl(previewUrl);
+        } catch {
+          // Leave undefined if thumbnail preview fails
+        }
+        next.push({ id: createId('i2p'), file, previewUrl, width, height });
       }
-      if (file.size > FILE_SIZE_LIMITS.imageBytes) {
-        rejected.push(`"${file.name}" (exceeds ${formatBytes(FILE_SIZE_LIMITS.imageBytes)})`);
-        continue;
-      }
-      if (!(await isActualImageFile(file))) {
-        rejected.push(`"${file.name}" (unsupported format)`);
-        continue;
-      }
-      let previewUrl: string | undefined;
-      let width: number | undefined;
-      let height: number | undefined;
-      try {
-        const preview = await createImagePreviewUrl(file);
-        previewUrl = preview.url;
-        width = preview.width;
-        height = preview.height;
-        trackUrl(previewUrl);
-      } catch {
-        // Leave undefined if thumbnail preview fails
-      }
-      next.push({ id: createId('i2p'), file, previewUrl, width, height });
+    } finally {
+      setDecodingState(null);
     }
     if (next.length === 0) {
       setErrorMsg(
         rejected.length > 0
-          ? `Skipped ${rejected.join(', ')}. Please select valid JPG, PNG, WEBP, AVIF, BMP, GIF, ICO, or TIFF images.`
-          : 'Please select JPG, PNG, WEBP, AVIF, BMP, GIF, ICO, or TIFF images.'
+          ? `Skipped ${rejected.join(', ')}. Please select valid JPG, PNG, WEBP, AVIF, HEIC, BMP, GIF, ICO, or TIFF images.`
+          : 'Please select JPG, PNG, WEBP, AVIF, HEIC, BMP, GIF, ICO, or TIFF images.'
       );
       return;
     }
@@ -1127,10 +1159,10 @@ export const PdfToolsPage: React.FC<PdfToolsPageProps> = ({
           {i2pItems.length === 0 ? (
             <DropZone
               onFilesSelected={(files) => void addI2pFiles(files)}
-              accept=".jpg,.jpeg,.png,.webp,.avif,.bmp,.gif,.ico,.tif,.tiff,image/jpeg,image/png,image/webp,image/avif,image/bmp,image/gif,image/x-icon,image/vnd.microsoft.icon,image/tiff"
+              accept=".jpg,.jpeg,.png,.webp,.avif,.heic,.heif,.hif,.bmp,.gif,.ico,.tif,.tiff,image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif,image/bmp,image/gif,image/x-icon,image/vnd.microsoft.icon,image/tiff"
               title="Drop images to combine into a PDF"
               subtitle="Reorder pages, choose A4, Letter, or original dimensions, and set margins."
-              formatsHint="JPG · PNG · WEBP · AVIF · BMP · GIF · ICO · TIFF"
+              formatsHint="JPG · PNG · WEBP · AVIF · HEIC · BMP · GIF · ICO · TIFF"
               buttonLabel="Select images"
             />
           ) : (
@@ -1144,7 +1176,7 @@ export const PdfToolsPage: React.FC<PdfToolsPageProps> = ({
                     <input
                       ref={addMoreImagesRef}
                       type="file"
-                      accept=".jpg,.jpeg,.png,.webp,.avif,.bmp,.gif,.ico,.tif,.tiff,image/jpeg,image/png,image/webp,image/avif,image/bmp,image/gif,image/x-icon,image/vnd.microsoft.icon,image/tiff"
+                      accept=".jpg,.jpeg,.png,.webp,.avif,.heic,.heif,.hif,.bmp,.gif,.ico,.tif,.tiff,image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif,image/bmp,image/gif,image/x-icon,image/vnd.microsoft.icon,image/tiff"
                       multiple
                       onChange={(e) => {
                         const files = Array.from(e.target.files || []);
@@ -1834,10 +1866,40 @@ export const PdfToolsPage: React.FC<PdfToolsPageProps> = ({
                   <p className="text-[14px] font-semibold text-[#111113]">{orgFile?.name}</p>
                   <p className="text-[12px] font-mono text-[#5B5B63] tabular-nums mt-0.5">
                     {activeOrgPageCount} of {orgPages.length} pages kept
+                    {orgPages[0] ? ` · ${orgPages[0].width}×${orgPages[0].height} pt` : ''}
+                    {orgPages.some((p) => p.width !== orgPages[0]?.width || p.height !== orgPages[0]?.height)
+                      ? ' (mixed sizes)'
+                      : ''}
+                    {' · Drag pages to reorder'}
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isWorking || activeOrgPageCount === 0}
+                    onClick={() => {
+                      if (!orgFile) return;
+                      const keptNumbers = orgPages
+                        .filter((p) => !p.deleted)
+                        .map((p) => p.pageNumber)
+                        .join(', ');
+                      if (!keptNumbers) return;
+                      setActiveTool('pdf-to-images');
+                      setP2iFile(orgFile);
+                      setP2iPageCount(orgPages.length);
+                      setP2iOptions((prev) => ({
+                        ...prev,
+                        outputFormat: 'jpeg',
+                        pageSelection: 'custom',
+                        pageRange: keptNumbers,
+                      }));
+                      onNotify('info', 'Ready to export images', `Pre-filled pages: ${keptNumbers}`);
+                    }}
+                    className="press-scale px-3 py-2 rounded-[9px] bg-[#F2F1EE] text-[#111113] text-[12.5px] font-medium hover:bg-[#E6E5E0] disabled:opacity-50"
+                  >
+                    Export kept as JPG/PNG
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -1903,8 +1965,33 @@ export const PdfToolsPage: React.FC<PdfToolsPageProps> = ({
                 {orgPages.map((pg, idx) => (
                   <div
                     key={pg.id}
-                    className={`rounded-[14px] bg-white shadow-surface overflow-hidden flex flex-col transition-opacity ${
+                    draggable
+                    onDragStart={() => setDraggedOrgIndex(idx)}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      if (dragOverOrgIndex !== idx) setDragOverOrgIndex(idx);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverOrgIndex === idx) setDragOverOrgIndex(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (draggedOrgIndex !== null && draggedOrgIndex !== idx) {
+                        setOrgPages((prev) => moveItem(prev, draggedOrgIndex, idx));
+                      }
+                      setDraggedOrgIndex(null);
+                      setDragOverOrgIndex(null);
+                    }}
+                    onDragEnd={() => {
+                      setDraggedOrgIndex(null);
+                      setDragOverOrgIndex(null);
+                    }}
+                    className={`rounded-[14px] bg-white shadow-surface overflow-hidden flex flex-col transition-all cursor-grab active:cursor-grabbing ${
                       pg.deleted ? 'opacity-45' : ''
+                    } ${
+                      dragOverOrgIndex === idx && draggedOrgIndex !== idx
+                        ? 'ring-2 ring-[#0057FF] scale-[1.01]'
+                        : ''
                     }`}
                   >
                     <div className="aspect-[3/4] bg-[#F4F3F0] flex items-center justify-center p-3.5 overflow-hidden relative">
@@ -2141,6 +2228,7 @@ export const PdfToolsPage: React.FC<PdfToolsPageProps> = ({
           )}
         </div>
       )}
+      <FileDecodingOverlay state={decodingState} />
     </div>
   );
 };

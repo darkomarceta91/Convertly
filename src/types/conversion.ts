@@ -32,7 +32,10 @@ export type RecommendationGoal =
   | 'compatibility'
   | 'quality'
   | 'transparency'
-  | 'smallest';
+  | 'smallest'
+  | 'print'
+  | 'social'
+  | 'document';
 
 export type PdfSubTool =
   | 'pdf-to-images'
@@ -87,6 +90,8 @@ export interface ImageConversionOptions {
   maintainAspectRatio: boolean;
   icoSize?: 32 | 64 | 128 | 256;
   preserveTransparency: boolean;
+  stripGps?: boolean;
+  stripMetadata?: boolean;
 }
 
 export interface PdfToImagesOptions {
@@ -120,15 +125,20 @@ export interface ExtractedZipEntry {
   path: string;
   name: string;
   size: number;
+  compressedSize?: number;
+  compressionRatio?: number;
   isDirectory: boolean;
   blob?: Blob;
   url?: string;
   extension: string;
   mimeType: string;
+  isSuspiciousPath?: boolean;
+  isDangerousExtension?: boolean;
+  warningReason?: string;
 }
 
 export interface HistoryRepeatSettings {
-  route: 'images' | 'pdf' | 'archives';
+  route: 'images' | 'pdf' | 'documents' | 'audio' | 'video' | 'archives';
   imageOutputFormat?: ImageOutputFormat;
   imageQuality?: number;
   compressionMode?: CompressionMode;
@@ -142,6 +152,9 @@ export interface HistoryRepeatSettings {
   pdfSubTool?: PdfSubTool;
   pdfImageFormat?: 'jpeg' | 'png' | 'webp';
   archiveSubTool?: ArchiveSubTool;
+  documentTargetFormat?: 'pdf' | 'txt' | 'html' | 'docx' | 'jpg' | 'png';
+  audioTargetFormat?: 'mp3' | 'wav' | 'ogg' | 'flac';
+  videoTargetFormat?: 'mp4' | 'webm' | 'gif';
 }
 
 export interface HistoryEntry {
@@ -208,6 +221,9 @@ export interface RouteLaunchIntent {
   pdfSubTool?: PdfSubTool;
   pdfImageFormat?: 'jpeg' | 'png' | 'webp';
   archiveSubTool?: ArchiveSubTool;
+  documentTargetFormat?: 'pdf' | 'txt' | 'html' | 'docx' | 'jpg' | 'png';
+  audioTargetFormat?: 'mp3' | 'wav' | 'ogg' | 'flac';
+  videoTargetFormat?: 'mp4' | 'webm' | 'gif';
   files?: File[];
   timestamp: number;
 }

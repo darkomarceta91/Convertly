@@ -22,6 +22,8 @@ import {
 } from '../data/seoRoutes';
 import { EASE_OUT_EXPO, PAGE_TRANSITION, SPRING_CONTROL } from '../utils/motion';
 import { ConvertlyLogoMark } from '../components/ConvertlyLogoMark';
+import { PWAInstallButton } from '../components/PWAInstallButton';
+import { OfflineIndicator } from '../components/OfflineIndicator';
 
 interface NavItem {
   id: RouteId;
@@ -35,13 +37,10 @@ const PRIMARY_NAV: NavItem[] = [
   { id: 'home', label: 'Home', href: '/', icon: Home },
   { id: 'images', label: 'Image Converter', href: '/images', icon: ImageIcon },
   { id: 'pdf', label: 'PDF Tools', href: '/pdf', icon: FileText },
+  { id: 'documents', label: 'Document Converter', href: '/documents', icon: FileText },
+  { id: 'audio', label: 'Audio Converter', href: '/audio', icon: Music },
+  { id: 'video', label: 'Video Converter', href: '/video', icon: Film },
   { id: 'archives', label: 'Archive Tools', href: '/archives', icon: Archive },
-];
-
-const UPCOMING_NAV: NavItem[] = [
-  { id: 'documents', label: 'Document Converter', href: '/documents', icon: FileText, comingSoon: true },
-  { id: 'audio', label: 'Audio Converter', href: '/audio', icon: Music, comingSoon: true },
-  { id: 'video', label: 'Video Converter', href: '/video', icon: Film, comingSoon: true },
 ];
 
 const SECONDARY_NAV: NavItem[] = [
@@ -207,13 +206,6 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
           {PRIMARY_NAV.map((item) => renderNavItem(item, scope))}
         </div>
 
-        <div className="space-y-0.5">
-          <p className="px-3 pb-1.5 text-[10.5px] font-semibold tracking-[0.06em] uppercase text-[#76767F]">
-            Upcoming
-          </p>
-          {UPCOMING_NAV.map((item) => renderNavItem(item, scope))}
-        </div>
-
         <div className="space-y-0.5 pt-4 border-t border-black/[0.06]">
           <p className="px-3 pb-1.5 text-[10.5px] font-semibold tracking-[0.06em] uppercase text-[#76767F]">
             Library
@@ -222,9 +214,10 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         </div>
       </nav>
 
-      {/* Quiet tagline footer */}
-      <div className="px-5 py-4 border-t border-black/[0.06] shrink-0">
-        <p className="text-[11.5px] font-medium tracking-[-0.005em] text-[#6B6B74]">
+      {/* Quiet tagline footer + PWA install action */}
+      <div className="px-4 py-4 border-t border-black/[0.06] shrink-0 space-y-3">
+        <PWAInstallButton />
+        <p className="px-1 text-[11.5px] font-medium tracking-[-0.005em] text-[#6B6B74]">
           Your files. Any format.
         </p>
       </div>
@@ -460,6 +453,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
           </div>
         </footer>
       </div>
+      <OfflineIndicator />
     </div>
   );
 };

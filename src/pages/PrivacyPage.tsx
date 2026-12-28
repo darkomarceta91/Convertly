@@ -6,20 +6,21 @@ interface PrivacyPageProps {
 }
 
 const PROCESSING_MATRIX = [
-  { tool: 'Image Converter (JPG, PNG, WEBP, BMP, TIFF, ICO, GIF, PDF)', location: 'Local in browser', status: 'Available' },
+  { tool: 'Image Converter (JPG, PNG, WEBP, HEIC, BMP, TIFF, ICO, GIF, PDF)', location: 'Local in browser', status: 'Available' },
   { tool: 'AVIF Encoding (browser-dependent native encoder)', location: 'Local in browser', status: 'Browser support' },
   { tool: 'PDF to JPG / PNG / WEBP', location: 'Local in browser', status: 'Available' },
   { tool: 'Images to PDF / Merge / Split / Extract / Organize / Optimize', location: 'Local in browser', status: 'Available' },
   { tool: 'ZIP Creation & Extraction', location: 'Local in browser', status: 'Available' },
-  { tool: 'Document Converter (DOCX, RTF, TXT, PDF)', location: 'Future server engine (LibreOffice)', status: 'Coming soon' },
-  { tool: 'Audio Converter (MP3, WAV, M4A, FLAC)', location: 'Future server engine (FFmpeg)', status: 'Coming soon' },
-  { tool: 'Video Converter (MP4, MOV, WEBM, GIF, MP3, WAV)', location: 'Future server engine (FFmpeg)', status: 'Coming soon' },
+  { tool: 'Document Converter (DOCX, TXT, HTML, RTF, PDF → JPG/PNG)', location: 'Local in browser (Mammoth, docx, pdf-lib)', status: 'Available' },
+  { tool: 'Audio Converter (MP3, WAV, OGG, FLAC)', location: 'Local in browser (FFmpeg.wasm)', status: 'Available' },
+  { tool: 'Video Converter (MP4, WEBM, GIF)', location: 'Local in browser (FFmpeg.wasm)', status: 'Available' },
+  { tool: 'PDF → DOCX, legacy .doc, RAR / 7Z archives', location: 'Not supported locally', status: 'Unsupported' },
 ];
 
 const POLICY_SECTIONS = [
   {
     title: 'What data stays on your device',
-    body: 'When you use CONVERTLY’s available Image, PDF, or ZIP tools, selected files are decoded, converted, and packaged strictly inside your browser memory. File bytes, previews, and output downloads are not uploaded to a remote server.',
+    body: 'When you use CONVERTLY’s Image, PDF, Document, Audio, Video, or ZIP tools, selected files are decoded, converted, and packaged strictly inside your browser memory (and a local Web Worker for media conversion). File bytes, previews, and output downloads are never uploaded to a remote server.',
   },
   {
     title: 'Local storage & preferences',
@@ -34,8 +35,8 @@ const POLICY_SECTIONS = [
     body: 'When your browser loads CONVERTLY, our static web host receives standard HTTP request data (such as IP address and user agent) necessary to deliver the page securely. Web fonts (Plus Jakarta Sans and JetBrains Mono) are loaded from Google Fonts.',
   },
   {
-    title: 'Future server-side tools',
-    body: 'Certain formats such as Office documents, audio, and video cannot always be processed reliably inside a browser. If server-side adapters are introduced in the future, they will be explicitly labeled before you submit any file, and this policy will be updated beforehand.',
+    title: 'Local media engine & open-source licenses',
+    body: 'Audio and Video conversions lazily load a single-threaded FFmpeg.wasm core (~34 MB) strictly from the same origin (/ffmpeg/ffmpeg-core.wasm) with no third-party CDN or file uploads. The bundled @ffmpeg/core 0.13.0 binary is distributed under GPL-2.0-or-later; DOCX/PDF/ZIP processing uses Mammoth (BSD-2-Clause), docx (MIT), pdf-lib (MIT), PDF.js (Apache-2.0), HEIC decoding via heic-to (LGPL-3.0), and JSZip (MIT OR GPL-3.0-or-later).',
   },
   {
     title: 'Changes & contact',
@@ -75,7 +76,7 @@ export const PrivacyPage: React.FC<PrivacyPageProps> = ({ onNavigatePath }) => {
               Local browser execution
             </h2>
             <p className="text-[13px] leading-relaxed text-[#5B5B63]">
-              Available Image, PDF, and ZIP tools execute directly inside your browser using HTML5 Canvas, Web Workers, pdf-lib, PDF.js, UTIF, and JSZip. Files are not uploaded to a remote server.
+              All six tools — Images, PDF Tools, Documents, Audio, Video, and ZIP Archives — execute directly inside your browser using HTML5 Canvas, Web Workers, pdf-lib, PDF.js, Mammoth, docx, UTIF, JSZip, and self-hosted FFmpeg.wasm. Files are never uploaded to a remote server.
             </p>
           </div>
 
@@ -108,10 +109,10 @@ export const PrivacyPage: React.FC<PrivacyPageProps> = ({ onNavigatePath }) => {
               <Server size={17} strokeWidth={1.8} />
             </div>
             <h2 className="text-[15px] font-semibold text-[#111113]">
-              Honest about future server tools
+              Honest about format limits
             </h2>
             <p className="text-[13px] leading-relaxed text-[#5B5B63]">
-              Complex Office document, audio, and video conversions cannot always run reliably in a browser. When those future adapters are enabled, they may require a dedicated processing server — and will be labeled clearly.
+              Formats that cannot run reliably in a browser — such as PDF-to-DOCX reconstruction, legacy binary .doc, or RAR/7Z archives — are clearly excluded rather than faked or silently uploaded to third parties.
             </p>
           </div>
         </div>
@@ -139,7 +140,11 @@ export const PrivacyPage: React.FC<PrivacyPageProps> = ({ onNavigatePath }) => {
                   <td className="py-2.5 px-4 text-[#5B5B63]">{row.location}</td>
                   <td
                     className={`py-2.5 px-6 text-right font-medium whitespace-nowrap ${
-                      row.status === 'Available' ? 'text-[#15803D]' : 'text-[#888891]'
+                      row.status === 'Available'
+                        ? 'text-[#15803D]'
+                        : row.status === 'Browser support'
+                        ? 'text-[#B45309]'
+                        : 'text-[#888891]'
                     }`}
                   >
                     {row.status}

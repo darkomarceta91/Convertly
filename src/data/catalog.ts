@@ -39,6 +39,15 @@ export const POPULAR_SHORTCUTS: ConversionPreset[] = [
     imageTargetFormat: 'jpeg',
   },
   {
+    id: 'heic-to-jpg',
+    label: 'HEIC to JPG',
+    from: 'HEIC',
+    to: 'JPG',
+    route: 'images',
+    description: 'Convert iPhone HEIC/HEIF photos locally',
+    imageTargetFormat: 'jpeg',
+  },
+  {
     id: 'jpg-to-ico',
     label: 'Image to ICO',
     from: 'IMG',
@@ -89,8 +98,8 @@ export const TOOL_CATEGORIES: CategoryCardItem[] = [
   {
     id: 'images',
     title: 'Images',
-    description: 'Convert JPEG, PNG, WEBP, BMP, TIFF, AVIF, GIF, ICO, and PDF with quality and size control.',
-    formats: 'JPG · PNG · WEBP · AVIF · BMP · TIFF · ICO · GIF',
+    description: 'Convert JPEG, PNG, WEBP, HEIC, BMP, TIFF, AVIF, GIF, ICO, and PDF with quality and size control.',
+    formats: 'JPG · PNG · WEBP · AVIF · HEIC · BMP · TIFF · ICO · GIF',
     availability: 'available',
     statusLabel: 'Available',
     processingLabel: 'Local in browser',
@@ -116,38 +125,51 @@ export const TOOL_CATEGORIES: CategoryCardItem[] = [
   {
     id: 'documents',
     title: 'Documents',
-    description: 'Office and rich-text conversion prepared for a future self-hosted LibreOffice service.',
-    formats: 'DOCX · PDF · TXT · RTF',
-    availability: 'coming-soon',
-    statusLabel: 'Coming soon',
-    processingLabel: 'Requires server engine',
+    description: 'Convert DOCX, TXT, HTML, RTF, and PDF locally using real parsing and PDF generation.',
+    formats: 'DOCX · TXT · HTML · RTF · PDF',
+    availability: 'available',
+    statusLabel: 'Available',
+    processingLabel: 'Local in browser',
   },
   {
     id: 'audio',
     title: 'Audio',
-    description: 'Audio transcoding across MP3, WAV, M4A, and FLAC prepared for a future FFmpeg engine.',
-    formats: 'MP3 · WAV · M4A · FLAC',
-    availability: 'coming-soon',
-    statusLabel: 'Coming soon',
-    processingLabel: 'Requires server engine',
+    description: 'Transcode MP3, WAV, OGG, FLAC, M4A, and AAC locally with bitrate, sample rate, and channel controls.',
+    formats: 'MP3 · WAV · OGG · FLAC · M4A · AAC',
+    availability: 'available',
+    statusLabel: 'Available',
+    processingLabel: 'Local in browser',
   },
   {
     id: 'video',
     title: 'Video',
-    description: 'Video conversion, GIF creation, and audio extraction prepared for a future FFmpeg engine.',
-    formats: 'MP4 · MOV · WEBM · GIF · MP3',
-    availability: 'coming-soon',
-    statusLabel: 'Coming soon',
-    processingLabel: 'Requires server engine',
+    description: 'Convert MP4, WEBM, MOV, MKV, and AVI locally in a Web Worker, or create trimmed animated GIFs.',
+    formats: 'MP4 · WEBM · MOV · MKV · AVI · GIF',
+    availability: 'available',
+    statusLabel: 'Available',
+    processingLabel: 'Local in browser',
   },
 ];
 
-export const IMAGE_RESIZE_PRESETS = [
-  { id: 'fhd', label: '1920 × 1080', note: 'Full HD', width: 1920, height: 1080 },
-  { id: 'hd', label: '1280 × 720', note: 'Web HD', width: 1280, height: 720 },
-  { id: 'square', label: '1080 × 1080', note: 'Square', width: 1080, height: 1080 },
-  { id: 'thumb', label: '800 × 600', note: 'Thumbnail', width: 800, height: 600 },
-  { id: 'icon', label: '512 × 512', note: 'Icon', width: 512, height: 512 },
+export interface ImageResizePreset {
+  id: string;
+  group: 'Instagram' | 'Facebook' | 'YouTube' | 'Website';
+  label: string;
+  note: string;
+  width: number;
+  height: number;
+}
+
+export const IMAGE_RESIZE_PRESETS: ImageResizePreset[] = [
+  { id: 'ig-square', group: 'Instagram', label: '1080 × 1080', note: 'Post (1:1)', width: 1080, height: 1080 },
+  { id: 'ig-portrait', group: 'Instagram', label: '1080 × 1350', note: 'Portrait (4:5)', width: 1080, height: 1350 },
+  { id: 'ig-story', group: 'Instagram', label: '1080 × 1920', note: 'Story / Reel', width: 1080, height: 1920 },
+  { id: 'fb-post', group: 'Facebook', label: '1200 × 630', note: 'Shared post', width: 1200, height: 630 },
+  { id: 'fb-cover', group: 'Facebook', label: '820 × 312', note: 'Page cover', width: 820, height: 312 },
+  { id: 'yt-thumb', group: 'YouTube', label: '1280 × 720', note: 'Thumbnail', width: 1280, height: 720 },
+  { id: 'web-content', group: 'Website', label: '1200 × 800', note: 'Article / Card', width: 1200, height: 800 },
+  { id: 'web-banner', group: 'Website', label: '1920 × 600', note: 'Hero banner', width: 1920, height: 600 },
+  { id: 'web-fhd', group: 'Website', label: '1920 × 1080', note: 'Full HD', width: 1920, height: 1080 },
 ];
 
 export interface UpcomingToolSpec {

@@ -1,9 +1,6 @@
 import JSZip from 'jszip';
 import { saveAs } from 'file-saver';
-import { ConversionEngineAdapter, ConversionResultArtifact } from '../types/conversion';
-import { documentAdapter } from './documentConverter';
-import { audioAdapter } from './audioConverter';
-import { videoAdapter } from './videoConverter';
+import { ConversionResultArtifact } from '../types/conversion';
 import { createId, sanitizeFilename } from '../utils/fileUtils';
 
 export function getConfiguredBackendEndpoint(userOverride?: string): string {
@@ -67,8 +64,4 @@ export async function downloadArtifactsAsZip(
     mimeType: 'application/zip',
     format: 'ZIP',
   };
-}
-
-export function getExternalAdapters(): Array<Omit<ConversionEngineAdapter<unknown>, 'convert'>> {
-  return [documentAdapter, audioAdapter, videoAdapter];
 }

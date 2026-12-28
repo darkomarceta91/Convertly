@@ -98,6 +98,17 @@ export function getFormatLabel(extOrMime: string): string {
   if (value === 'image/gif' || value === 'gif') return 'GIF';
   if (value === 'image/x-icon' || value === 'image/vnd.microsoft.icon' || value === 'ico') return 'ICO';
   if (value === 'image/tiff' || value === 'tiff' || value === 'tif') return 'TIFF';
+  if (
+    value === 'image/heic' ||
+    value === 'image/heic-sequence' ||
+    value === 'heic'
+  ) return 'HEIC';
+  if (
+    value === 'image/heif' ||
+    value === 'image/heif-sequence' ||
+    value === 'heif' ||
+    value === 'hif'
+  ) return 'HEIF';
   if (value === 'application/pdf' || value === 'pdf') return 'PDF';
   if (value === 'application/zip' || value === 'application/x-zip-compressed' || value === 'zip') return 'ZIP';
   return value ? value.toUpperCase() : 'FILE';
@@ -174,11 +185,42 @@ export async function sniffFileSignature(file: File): Promise<{
   if (bytes.length >= 12 && readAscii(bytes, 0, 4) === 'RIFF' && readAscii(bytes, 8, 4) === 'WAVE') {
     return { detectedFormat: 'WAV', detectedMime: 'audio/wav', category: 'audio' };
   }
-  // ISO BMFF (AVIF, MP4, MOV, M4A): ....ftyp<brand>
+  // AVI: RIFF....AVI 
+  if (bytes.length >= 12 && readAscii(bytes, 0, 4) === 'RIFF' && readAscii(bytes, 8, 4) === 'AVI ') {
+    return { detectedFormat: 'AVI', detectedMime: 'video/x-msvideo', category: 'video' };
+  }
+  // OGG: OggS
+  if (bytes.length >= 4 && readAscii(bytes, 0, 4) === 'OggS') {
+    return { detectedFormat: 'OGG', detectedMime: 'audio/ogg', category: 'audio' };
+  }
+  // ISO BMFF (AVIF, HEIC/HEIF, MP4, MOV, M4A): ....ftyp<brand>[minor][compat...]
   if (bytes.length >= 12 && readAscii(bytes, 4, 4) === 'ftyp') {
     const brand = readAscii(bytes, 8, 4).toLowerCase();
+    const compat =
+      bytes.length > 16 ? readAscii(bytes, 16, bytes.length - 16).toLowerCase() : '';
     if (brand === 'avif' || brand === 'avis') {
       return { detectedFormat: 'AVIF', detectedMime: 'image/avif', category: 'image' };
+    }
+    if (['heic', 'heix', 'hevc', 'hevx'].includes(brand)) {
+      return { detectedFormat: 'HEIC', detectedMime: 'image/heic', category: 'image' };
+    }
+    if (['heif', 'heim', 'heis', 'hevm', 'hevs'].includes(brand)) {
+      return { detectedFormat: 'HEIF', detectedMime: 'image/heif', category: 'image' };
+    }
+    if (brand === 'mif1' || brand === 'msf1') {
+      if (compat.includes('avif') || compat.includes('avis') || ext === 'avif') {
+        return { detectedFormat: 'AVIF', detectedMime: 'image/avif', category: 'image' };
+      }
+      if (
+        compat.includes('heic') ||
+        compat.includes('heix') ||
+        compat.includes('hevc') ||
+        compat.includes('hevx') ||
+        ext === 'heic'
+      ) {
+        return { detectedFormat: 'HEIC', detectedMime: 'image/heic', category: 'image' };
+      }
+      return { detectedFormat: 'HEIF', detectedMime: 'image/heif', category: 'image' };
     }
     if (brand.startsWith('m4a')) {
       return { detectedFormat: 'M4A', detectedMime: 'audio/mp4', category: 'audio' };
@@ -209,6 +251,10 @@ export async function sniffFileSignature(file: File): Promise<{
   // FLAC: fLaC
   if (bytes.length >= 4 && readAscii(bytes, 0, 4) === 'fLaC') {
     return { detectedFormat: 'FLAC', detectedMime: 'audio/flac', category: 'audio' };
+  }
+  // AAC ADTS: FF F1 / FF F9
+  if (bytes.length >= 2 && bytes[0] === 0xff && (bytes[1] === 0xf1 || bytes[1] === 0xf9)) {
+    return { detectedFormat: 'AAC', detectedMime: 'audio/aac', category: 'audio' };
   }
   // MP3: ID3 or frame sync FF FB / FF F3 / FF F2
   if (
@@ -261,7 +307,7 @@ export function fallbackDetectByExtension(file: File): {
   const mime = (file.type || '').toLowerCase();
 
   if (
-    ['jpg', 'jpeg', 'png', 'webp', 'avif', 'bmp', 'gif', 'ico', 'tif', 'tiff'].includes(ext) ||
+    ['jpg', 'jpeg', 'png', 'webp', 'avif', 'heic', 'heif', 'hif', 'bmp', 'gif', 'ico', 'tif', 'tiff'].includes(ext) ||
     mime.startsWith('image/')
   ) {
     const label = ext ? getFormatLabel(ext) : getFormatLabel(mime);
@@ -309,13 +355,17 @@ export function isSupportedImageFile(file: File): boolean {
   const ext = getExtension(file.name);
   const mime = file.type.toLowerCase();
   return (
-    ['jpg', 'jpeg', 'png', 'webp', 'avif', 'bmp', 'gif', 'ico', 'tif', 'tiff'].includes(ext) ||
+    ['jpg', 'jpeg', 'png', 'webp', 'avif', 'heic', 'heif', 'hif', 'bmp', 'gif', 'ico', 'tif', 'tiff'].includes(ext) ||
     [
       'image/jpeg',
       'image/jpg',
       'image/png',
       'image/webp',
       'image/avif',
+      'image/heic',
+      'image/heif',
+      'image/heic-sequence',
+      'image/heif-sequence',
       'image/bmp',
       'image/gif',
       'image/x-icon',
@@ -342,6 +392,15 @@ export function isZipFile(file: File): boolean {
 export function isTiffFile(file: File): boolean {
   const ext = getExtension(file.name);
   return ext === 'tif' || ext === 'tiff' || file.type.toLowerCase() === 'image/tiff';
+}
+
+export function isHeicFile(file: File): boolean {
+  const ext = getExtension(file.name);
+  const mime = file.type.toLowerCase();
+  return (
+    ['heic', 'heif', 'hif'].includes(ext) ||
+    ['image/heic', 'image/heif', 'image/heic-sequence', 'image/heif-sequence'].includes(mime)
+  );
 }
 
 export function parsePageRange(input: string, maxPages: number): {
@@ -433,6 +492,9 @@ export function guessMimeFromExtension(ext: string): string {
     png: 'image/png',
     webp: 'image/webp',
     avif: 'image/avif',
+    heic: 'image/heic',
+    heif: 'image/heif',
+    hif: 'image/heif',
     bmp: 'image/bmp',
     ico: 'image/x-icon',
     tif: 'image/tiff',
@@ -450,11 +512,16 @@ export function guessMimeFromExtension(ext: string): string {
     zip: 'application/zip',
     mp3: 'audio/mpeg',
     wav: 'audio/wav',
+    ogg: 'audio/ogg',
+    oga: 'audio/ogg',
+    aac: 'audio/aac',
     m4a: 'audio/mp4',
     flac: 'audio/flac',
     mp4: 'video/mp4',
     mov: 'video/quicktime',
     webm: 'video/webm',
+    mkv: 'video/x-matroska',
+    avi: 'video/x-msvideo',
   };
   return map[ext.toLowerCase()] || 'application/octet-stream';
 }

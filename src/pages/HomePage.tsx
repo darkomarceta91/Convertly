@@ -4,6 +4,7 @@ import {
   AlertCircle,
   ArrowDown,
   ArrowRight,
+  ClipboardPaste,
   RotateCcw,
   Trash2,
   Upload,
@@ -13,6 +14,10 @@ import { DropZone } from '../components/DropZone';
 import { CategoryCard } from '../components/CategoryCard';
 import { FileFormatIcon } from '../components/FileFormatIcon';
 import { FileRecognitionEvent } from '../components/FileRecognitionOverlay';
+import {
+  FileDecodingOverlay,
+  FileDecodingState,
+} from '../components/FileDecodingOverlay';
 import { POPULAR_SHORTCUTS, TOOL_CATEGORIES } from '../data/catalog';
 import {
   ConversionPreset,
@@ -25,12 +30,18 @@ import {
   DetectedFileCategory,
   createId,
   formatBytes,
+  isHeicFile,
+  isTiffFile,
   safeRevokeUrl,
   sniffFileSignature,
 } from '../utils/fileUtils';
 import { createImagePreviewUrl } from '../services/imageConverter';
 import { buildRecognitionEvent } from '../utils/recognition';
-import { extractFilesFromClipboard, isEditableTarget } from '../utils/clipboard';
+import {
+  extractFilesFromClipboard,
+  isEditableTarget,
+  readImagesFromClipboardApi,
+} from '../utils/clipboard';
 import { buildRepeatIntent } from '../utils/historyRepeat';
 import { EASE_OUT_EXPO } from '../utils/motion';
 
@@ -54,6 +65,7 @@ function getSmartDefaultTarget(sourceFormat: string): ImageOutputFormat {
   if (f === 'JPEG' || f === 'JPG') return 'png';
   if (f === 'PNG') return 'webp';
   if (f === 'WEBP') return 'jpeg';
+  if (f === 'HEIC' || f === 'HEIF' || f === 'HIF') return 'jpeg';
   if (f === 'TIFF' || f === 'BMP' || f === 'GIF' || f === 'AVIF' || f === 'ICO') return 'png';
   return 'png';
 }
@@ -66,6 +78,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 }) => {
   const [stagedFiles, setStagedFiles] = useState<StagedFile[]>([]);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [decodingState, setDecodingState] = useState<FileDecodingState | null>(null);
   const previewUrlsRef = useRef<Set<string>>(new Set());
   const heroPickerRef = useRef<HTMLInputElement | null>(null);
 
@@ -102,7 +115,7 @@ export const HomePage: React.FC<HomePageProps> = ({
       const sample = sniffedResults[0];
       const extLabel = sample.detectedFormat || 'unknown format';
       setUploadError(
-        `Could not recognize "${sample.file.name}" (${extLabel}). Currently supported locally: JPG, PNG, WEBP, AVIF, BMP, TIFF, ICO, GIF, PDF, and ZIP.`
+        `Could not recognize "${sample.file.name}" (${extLabel}). Supported locally: Images, PDF, DOCX/TXT/HTML/RTF, Audio (MP3/WAV/OGG/FLAC/M4A/AAC), Video (MP4/WEBM/MOV/MKV/AVI), and ZIP.`
       );
       return;
     }
@@ -195,11 +208,15 @@ export const HomePage: React.FC<HomePageProps> = ({
           buildRecognitionEvent({
             files,
             format: firstFormat,
-            subtitle: 'Document conversion is coming soon',
-            tone: 'upcoming',
+            subtitle: 'Opening Document Converter workspace',
+            tone: 'detected',
           })
         );
-        onNavigate('documents');
+        onNavigate('documents', {
+          files,
+          detectedSourceFormat: firstFormat,
+          timestamp: Date.now(),
+        });
         return;
       }
 
@@ -208,11 +225,15 @@ export const HomePage: React.FC<HomePageProps> = ({
           buildRecognitionEvent({
             files,
             format: firstFormat,
-            subtitle: 'Audio conversion is coming soon',
-            tone: 'upcoming',
+            subtitle: 'Opening Audio Converter workspace',
+            tone: 'detected',
           })
         );
-        onNavigate('audio');
+        onNavigate('audio', {
+          files,
+          detectedSourceFormat: firstFormat,
+          timestamp: Date.now(),
+        });
         return;
       }
 
@@ -221,35 +242,61 @@ export const HomePage: React.FC<HomePageProps> = ({
           buildRecognitionEvent({
             files,
             format: firstFormat,
-            subtitle: 'Video conversion is coming soon',
-            tone: 'upcoming',
+            subtitle: 'Opening Video Converter workspace',
+            tone: 'detected',
           })
         );
-        onNavigate('video');
+        onNavigate('video', {
+          files,
+          detectedSourceFormat: firstFormat,
+          timestamp: Date.now(),
+        });
         return;
       }
     }
 
     // Mixed file types: stage cleanly so user can route or bundle as ZIP
     const additions: StagedFile[] = [];
-    for (const item of sniffedResults) {
-      let previewUrl: string | undefined;
-      if (item.category === 'image') {
-        try {
-          const preview = await createImagePreviewUrl(item.file);
-          previewUrl = preview.url;
-          previewUrlsRef.current.add(previewUrl);
-        } catch {
-          previewUrl = undefined;
+    try {
+      for (let idx = 0; idx < sniffedResults.length; idx += 1) {
+        const item = sniffedResults[idx];
+        let previewUrl: string | undefined;
+        if (item.category === 'image') {
+          const fmt = (item.detectedFormat || 'IMAGE').toUpperCase();
+          const needsLoader =
+            isHeicFile(item.file) ||
+            isTiffFile(item.file) ||
+            ['HEIC', 'HEIF', 'HIF', 'TIFF', 'TIF'].includes(fmt);
+          if (needsLoader) {
+            setDecodingState({
+              format: fmt,
+              filename: item.file.name,
+              fileSize: item.file.size,
+              current: idx + 1,
+              total: sniffedResults.length,
+            });
+            await new Promise<void>((resolve) => {
+              requestAnimationFrame(() => window.setTimeout(resolve, 0));
+            });
+          }
+          try {
+            const preview = await createImagePreviewUrl(item.file);
+            previewUrl = preview.url;
+            previewUrlsRef.current.add(previewUrl);
+          } catch {
+            previewUrl = undefined;
+          }
         }
+        additions.push({
+          id: createId('stage'),
+          file: item.file,
+          detectedFormat: item.detectedFormat || 'FILE',
+          category: item.category,
+          previewUrl,
+        });
       }
-      additions.push({
-        id: createId('stage'),
-        file: item.file,
-        detectedFormat: item.detectedFormat || 'FILE',
-        category: item.category,
-        previewUrl,
-      });
+    } finally {
+      setDecodingState(null);
     }
 
     setStagedFiles((prev) => [...prev, ...additions]);
@@ -306,6 +353,8 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   const getPresetHref = (preset: ConversionPreset): string => {
     switch (preset.id) {
+      case 'heic-to-jpg':
+        return '/heic-to-jpg';
       case 'jpg-to-png':
         return '/jpg-to-png';
       case 'png-to-webp':
@@ -438,10 +487,29 @@ export const HomePage: React.FC<HomePageProps> = ({
           onFilesSelected={(files) => void handleFilesSelected(files)}
           title="Drop any file to detect and convert"
           subtitle="Real format detection happens instantly on your device. Paste with Ctrl/⌘ V."
-          formatsHint="JPG · PNG · WEBP · AVIF · BMP · TIFF · ICO · GIF · PDF · ZIP"
+          formatsHint="IMAGES · PDF · DOCX · TXT · HTML · RTF · MP3 · WAV · OGG · FLAC · MP4 · WEBM · MOV · ZIP"
           buttonLabel="Select files"
           invalidMessage={uploadError}
         />
+
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              void readImagesFromClipboardApi().then(({ files, error }) => {
+                if (error) {
+                  setUploadError(error);
+                  return;
+                }
+                if (files.length > 0) void handleFilesSelected(files);
+              });
+            }}
+            className="press-scale inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] bg-white border border-black/[0.09] text-[#111113] text-[12px] font-medium hover:bg-[#FAF9F7] shadow-control"
+          >
+            <ClipboardPaste size={13.5} className="text-[#0057FF]" />
+            <span>Paste image from clipboard</span>
+          </button>
+        </div>
 
         {uploadError && (
           <div
@@ -494,6 +562,33 @@ export const HomePage: React.FC<HomePageProps> = ({
                     className="press-scale px-3 py-1.5 rounded-[8px] bg-[#0057FF] text-white text-[12.5px] font-medium hover:bg-[#0046D5] whitespace-nowrap shrink-0"
                   >
                     {pdfCount > 1 ? `Merge ${pdfCount} PDFs` : 'Convert PDF'}
+                  </button>
+                )}
+                {stagedFiles.some((f) => f.category === 'document') && (
+                  <button
+                    type="button"
+                    onClick={() => openStagedInTool('documents', (s) => s.category === 'document')}
+                    className="press-scale px-3 py-1.5 rounded-[8px] bg-[#0057FF] text-white text-[12.5px] font-medium hover:bg-[#0046D5] whitespace-nowrap shrink-0"
+                  >
+                    Convert docs
+                  </button>
+                )}
+                {stagedFiles.some((f) => f.category === 'audio') && (
+                  <button
+                    type="button"
+                    onClick={() => openStagedInTool('audio', (s) => s.category === 'audio')}
+                    className="press-scale px-3 py-1.5 rounded-[8px] bg-[#0057FF] text-white text-[12.5px] font-medium hover:bg-[#0046D5] whitespace-nowrap shrink-0"
+                  >
+                    Convert audio
+                  </button>
+                )}
+                {stagedFiles.some((f) => f.category === 'video') && (
+                  <button
+                    type="button"
+                    onClick={() => openStagedInTool('video', (s) => s.category === 'video')}
+                    className="press-scale px-3 py-1.5 rounded-[8px] bg-[#0057FF] text-white text-[12.5px] font-medium hover:bg-[#0046D5] whitespace-nowrap shrink-0"
+                  >
+                    Convert video
                   </button>
                 )}
                 <button
@@ -654,6 +749,7 @@ export const HomePage: React.FC<HomePageProps> = ({
           })}
         </div>
       </motion.section>
+      <FileDecodingOverlay state={decodingState} />
     </div>
   );
 };

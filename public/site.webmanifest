@@ -1,17 +1,32 @@
 {
+  "id": "/",
   "name": "CONVERTLY — Your files. Any format.",
   "short_name": "CONVERTLY",
-  "description": "Fast, private, browser-based file conversion for images, PDFs, and ZIP archives. Files stay on your device.",
+  "description": "Fast, private, browser-based file conversion for images, PDFs, documents, audio, video, and ZIP archives. Files stay on your device.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "orientation": "portrait",
   "background_color": "#FAF9F7",
   "theme_color": "#111113",
   "icons": [
     {
-      "src": "/favicon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

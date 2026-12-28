@@ -5,7 +5,7 @@ import {
   ImageConversionOptions,
   ImageOutputFormat,
 } from '../types/conversion';
-import { buildOutputFilename, createId, isTiffFile } from '../utils/fileUtils';
+import { buildOutputFilename, createId, isHeicFile, isTiffFile } from '../utils/fileUtils';
 import {
   encodeBmpFromRgba,
   encodeGifFromRgba,
@@ -138,29 +138,49 @@ async function hasTiffMagicBytes(file: File): Promise<boolean> {
   }
 }
 
-export async function decodeImageFile(file: File): Promise<DecodedImageSource> {
-  if (isTiffFile(file) || (await hasTiffMagicBytes(file))) {
-    return decodeTiffToCanvas(file);
+async function hasHeicMagicBytes(file: File): Promise<boolean> {
+  try {
+    const header = new Uint8Array(await file.slice(0, 32).arrayBuffer());
+    if (header.length < 12) return false;
+    const ftyp = String.fromCharCode(header[4], header[5], header[6], header[7]);
+    if (ftyp !== 'ftyp') return false;
+    const brand = String.fromCharCode(header[8], header[9], header[10], header[11]).toLowerCase();
+    if (brand === 'avif' || brand === 'avis') return false;
+    if (['heic', 'heix', 'hevc', 'hevx', 'heif', 'heim', 'heis', 'hevm', 'hevs'].includes(brand)) {
+      return true;
+    }
+    if (brand === 'mif1' || brand === 'msf1') {
+      let compat = '';
+      for (let i = 16; i < header.length; i += 1) {
+        compat += String.fromCharCode(header[i]);
+      }
+      compat = compat.toLowerCase();
+      if (compat.includes('avif') || compat.includes('avis')) return false;
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
   }
+}
 
-  const img = await loadImageElement(file);
-  const width = img.naturalWidth || img.width;
-  const height = img.naturalHeight || img.height;
-
+function drawDecodedImageToCanvas(
+  source: CanvasImageSource,
+  width: number,
+  height: number,
+  fileName: string
+): DecodedImageSource {
   if (!width || !height) {
-    throw new Error(`"${file.name}" has zero width or height and cannot be processed.`);
+    throw new Error(`"${fileName}" has zero width or height and cannot be processed.`);
   }
-
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Unable to initialize image canvas.');
-
   ctx.clearRect(0, 0, width, height);
-  ctx.drawImage(img, 0, 0, width, height);
+  ctx.drawImage(source, 0, 0, width, height);
   const hasTransparency = checkCanvasTransparency(ctx, width, height);
-
   return {
     canvas,
     width,
@@ -168,6 +188,113 @@ export async function decodeImageFile(file: File): Promise<DecodedImageSource> {
     hasTransparency,
     frameCount: 1,
   };
+}
+
+async function decodeHeicToCanvas(file: File): Promise<DecodedImageSource> {
+  // Fast path: browsers with native HEIC decoding (e.g., Safari on macOS/iOS)
+  try {
+    const nativeImg = await loadImageElement(file);
+    const width = nativeImg.naturalWidth || nativeImg.width;
+    const height = nativeImg.naturalHeight || nativeImg.height;
+    if (width > 0 && height > 0) {
+      return drawDecodedImageToCanvas(nativeImg, width, height, file.name);
+    }
+  } catch {
+    // Fall through to bundled libheif decoder (heic-to)
+  }
+
+  let heicToModule: typeof import('heic-to');
+  try {
+    heicToModule = await import('heic-to');
+  } catch {
+    throw new Error(
+      `Could not load the local HEIC decoder for "${file.name}". Please refresh the page and try again.`
+    );
+  }
+
+  try {
+    const bitmap = await heicToModule.heicTo({
+      blob: file,
+      type: 'bitmap',
+    });
+    try {
+      return drawDecodedImageToCanvas(bitmap, bitmap.width, bitmap.height, file.name);
+    } finally {
+      bitmap.close?.();
+    }
+  } catch {
+    // Fallback to PNG blob if ImageBitmap decoding is unavailable in this browser
+    try {
+      const pngBlob = await heicToModule.heicTo({
+        blob: file,
+        type: 'image/png',
+      });
+      const pngFile = new File([pngBlob], `${file.name}.png`, { type: 'image/png' });
+      const img = await loadImageElement(pngFile);
+      return drawDecodedImageToCanvas(
+        img,
+        img.naturalWidth || img.width,
+        img.naturalHeight || img.height,
+        file.name
+      );
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : '';
+      throw new Error(
+        `Could not decode HEIC image "${file.name}". ${
+          detail ? `(${detail})` : 'The file may be corrupted or use an unsupported codec.'
+        }`
+      );
+    }
+  }
+}
+
+async function canvasToThumbnailPreview(
+  decoded: DecodedImageSource
+): Promise<{
+  url: string;
+  width: number;
+  height: number;
+  hasTransparency: boolean;
+  note?: string;
+}> {
+  const maxDim = 960;
+  const scale = Math.min(1, maxDim / Math.max(decoded.width, decoded.height));
+  const tw = Math.max(1, Math.round(decoded.width * scale));
+  const th = Math.max(1, Math.round(decoded.height * scale));
+  const thumbCanvas = document.createElement('canvas');
+  thumbCanvas.width = tw;
+  thumbCanvas.height = th;
+  try {
+    thumbCanvas.getContext('2d')?.drawImage(decoded.canvas, 0, 0, tw, th);
+    const mime = decoded.hasTransparency ? 'image/png' : 'image/jpeg';
+    const blob = await canvasToBlob(thumbCanvas, mime, decoded.hasTransparency ? undefined : 0.88);
+    return {
+      url: URL.createObjectURL(blob),
+      width: decoded.width,
+      height: decoded.height,
+      hasTransparency: decoded.hasTransparency,
+      note: decoded.note,
+    };
+  } finally {
+    thumbCanvas.width = 0;
+    thumbCanvas.height = 0;
+    decoded.canvas.width = 0;
+    decoded.canvas.height = 0;
+  }
+}
+
+export async function decodeImageFile(file: File): Promise<DecodedImageSource> {
+  if (isTiffFile(file) || (await hasTiffMagicBytes(file))) {
+    return decodeTiffToCanvas(file);
+  }
+  if (isHeicFile(file) || (await hasHeicMagicBytes(file))) {
+    return decodeHeicToCanvas(file);
+  }
+
+  const img = await loadImageElement(file);
+  const width = img.naturalWidth || img.width;
+  const height = img.naturalHeight || img.height;
+  return drawDecodedImageToCanvas(img, width, height, file.name);
 }
 
 export async function createImagePreviewUrl(file: File): Promise<{
@@ -179,29 +306,27 @@ export async function createImagePreviewUrl(file: File): Promise<{
 }> {
   if (isTiffFile(file) || (await hasTiffMagicBytes(file))) {
     const decoded = await decodeTiffToCanvas(file);
-    const maxDim = 960;
-    const scale = Math.min(1, maxDim / Math.max(decoded.width, decoded.height));
-    const tw = Math.max(1, Math.round(decoded.width * scale));
-    const th = Math.max(1, Math.round(decoded.height * scale));
-    const thumbCanvas = document.createElement('canvas');
-    thumbCanvas.width = tw;
-    thumbCanvas.height = th;
+    return canvasToThumbnailPreview(decoded);
+  }
+  if (isHeicFile(file) || (await hasHeicMagicBytes(file))) {
+    // Use native preview URL if the browser natively renders HEIC (Safari)
     try {
-      thumbCanvas.getContext('2d')?.drawImage(decoded.canvas, 0, 0, tw, th);
-      const blob = await canvasToBlob(thumbCanvas, 'image/png', 0.9);
-      return {
-        url: URL.createObjectURL(blob),
-        width: decoded.width,
-        height: decoded.height,
-        hasTransparency: decoded.hasTransparency,
-        note: decoded.note,
-      };
-    } finally {
-      thumbCanvas.width = 0;
-      thumbCanvas.height = 0;
-      decoded.canvas.width = 0;
-      decoded.canvas.height = 0;
+      const nativeImg = await loadImageElement(file);
+      const width = nativeImg.naturalWidth || nativeImg.width;
+      const height = nativeImg.naturalHeight || nativeImg.height;
+      if (width > 0 && height > 0) {
+        return {
+          url: URL.createObjectURL(file),
+          width,
+          height,
+          hasTransparency: false,
+        };
+      }
+    } catch {
+      // Fall through to libheif preview generation
     }
+    const decoded = await decodeHeicToCanvas(file);
+    return canvasToThumbnailPreview(decoded);
   }
 
   const img = await loadImageElement(file);

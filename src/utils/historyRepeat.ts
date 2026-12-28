@@ -72,6 +72,39 @@ export function buildRepeatIntent(entry: HistoryEntry): {
         summary: entry.tool,
       };
     }
+
+    if (s.route === 'documents') {
+      return {
+        route: 'documents',
+        intent: {
+          documentTargetFormat: s.documentTargetFormat,
+          timestamp: Date.now(),
+        },
+        summary: s.documentTargetFormat ? `To ${s.documentTargetFormat.toUpperCase()}` : entry.tool,
+      };
+    }
+
+    if (s.route === 'audio') {
+      return {
+        route: 'audio',
+        intent: {
+          audioTargetFormat: s.audioTargetFormat,
+          timestamp: Date.now(),
+        },
+        summary: s.audioTargetFormat ? `To ${s.audioTargetFormat.toUpperCase()}` : entry.tool,
+      };
+    }
+
+    if (s.route === 'video') {
+      return {
+        route: 'video',
+        intent: {
+          videoTargetFormat: s.videoTargetFormat,
+          timestamp: Date.now(),
+        },
+        summary: s.videoTargetFormat ? `To ${s.videoTargetFormat.toUpperCase()}` : entry.tool,
+      };
+    }
   }
 
   // Fallback for legacy history entries created before structured settings were saved
@@ -88,6 +121,39 @@ export function buildRepeatIntent(entry: HistoryEntry): {
       route: 'archives',
       intent: { archiveSubTool: 'create-zip', timestamp: Date.now() },
       summary: 'Create ZIP',
+    };
+  }
+  if (toolLower.includes('document')) {
+    const t = entry.targetFormat.trim().toLowerCase();
+    const docFmt = ['pdf', 'txt', 'html', 'docx', 'jpg', 'png'].includes(t)
+      ? (t as 'pdf' | 'txt' | 'html' | 'docx' | 'jpg' | 'png')
+      : undefined;
+    return {
+      route: 'documents',
+      intent: { documentTargetFormat: docFmt, timestamp: Date.now() },
+      summary: docFmt ? `To ${docFmt.toUpperCase()}` : 'Document Converter',
+    };
+  }
+  if (toolLower.includes('audio')) {
+    const t = entry.targetFormat.trim().toLowerCase();
+    const audioFmt = ['mp3', 'wav', 'ogg', 'flac'].includes(t)
+      ? (t as 'mp3' | 'wav' | 'ogg' | 'flac')
+      : undefined;
+    return {
+      route: 'audio',
+      intent: { audioTargetFormat: audioFmt, timestamp: Date.now() },
+      summary: audioFmt ? `To ${audioFmt.toUpperCase()}` : 'Audio Converter',
+    };
+  }
+  if (toolLower.includes('video')) {
+    const t = entry.targetFormat.trim().toLowerCase();
+    const videoFmt = ['mp4', 'webm', 'gif'].includes(t)
+      ? (t as 'mp4' | 'webm' | 'gif')
+      : undefined;
+    return {
+      route: 'video',
+      intent: { videoTargetFormat: videoFmt, timestamp: Date.now() },
+      summary: videoFmt ? `To ${videoFmt.toUpperCase()}` : 'Video Converter',
     };
   }
   if (toolLower.includes('merge pdf')) {
