@@ -547,3 +547,155 @@ export function getVideoRecommendation(
     patch: { outputFormat: 'mp4', resolution: 'original', quality: 'balanced', audioMode: 'keep' },
   };
 }
+
+// ── ARCHIVES ─────────────────────────────────────────────────────────────────
+
+export interface ArchiveAssistantPatch {
+  action: 'inspect' | 'extract-all' | 'extract-selected' | 'create-zip';
+  compressionLevel?: number;
+}
+
+export const ARCHIVE_INSPECT_GOALS: SmartAssistantGoalOption[] = [
+  { id: 'inspect', label: 'Inspect archive safely', description: 'Review folders, sizes, and safety flags' },
+  { id: 'extract-all', label: 'Extract everything safe', description: 'Unpack all non-blocked files at once' },
+  { id: 'extract-selected', label: 'Extract selected files', description: 'Unpack only the files you checked' },
+];
+
+export const ARCHIVE_CREATE_GOALS: SmartAssistantGoalOption[] = [
+  { id: 'create-zip', label: 'Create ZIP archive', description: 'Bundle files with balanced DEFLATE compression' },
+  { id: 'store-fast', label: 'Store quickly (already compressed)', description: 'Skip re-compression for photos, video, or PDFs' },
+];
+
+export interface ArchiveInspectSummary {
+  fileCount: number;
+  directoryCount: number;
+  suspiciousCount: number;
+  dangerousCount: number;
+  oversizedCount: number;
+  duplicateCount: number;
+  zipBombWarning: boolean;
+  totalUncompressedBytes: number;
+  selectedCount: number;
+}
+
+export function getArchiveInspectRecommendation(
+  summary: ArchiveInspectSummary,
+  goalId: string
+): SmartAssistantRecommendation<ArchiveAssistantPatch> {
+  const warnings: string[] = [];
+  if (summary.suspiciousCount > 0) {
+    warnings.push(
+      `${summary.suspiciousCount} unsafe ${summary.suspiciousCount === 1 ? 'entry is' : 'entries are'} blocked from extraction.`
+    );
+  }
+  if (summary.oversizedCount > 0) {
+    warnings.push(
+      `${summary.oversizedCount} ${summary.oversizedCount === 1 ? 'file exceeds' : 'files exceed'} the 100 MB single-file browser limit.`
+    );
+  }
+  if (summary.dangerousCount > 0) {
+    warnings.push(
+      `${summary.dangerousCount} executable/script ${summary.dangerousCount === 1 ? 'file was' : 'files were'} unchecked by default.`
+    );
+  }
+  if (summary.duplicateCount > 0) {
+    warnings.push(`${summary.duplicateCount} duplicate path(s) detected inside this archive.`);
+  }
+  if (summary.zipBombWarning) {
+    warnings.push('Very high compression ratio or expanded size detected — extract selectively.');
+  }
+
+  const isHeavy =
+    summary.totalUncompressedBytes > 100 * 1024 * 1024 || summary.fileCount > 300;
+
+  if (goalId === 'extract-all') {
+    return {
+      goal: goalId,
+      outputFormat: 'files',
+      outputLabel: 'Extract all safe files',
+      suggestedSettingsLabel: `${summary.fileCount} files · Blocked entries excluded`,
+      reason:
+        'Unpacks every safe entry locally in your browser without uploading data. Blocked paths and oversized files are skipped automatically.',
+      complexity: isHeavy ? 'heavy' : summary.fileCount > 40 ? 'moderate' : 'fast',
+      complexityNote: 'Runs in browser memory with per-file and total size caps.',
+      warnings,
+      actionKind: 'apply',
+      actionLabel: 'Extract all safe',
+      patch: { action: 'extract-all' },
+    };
+  }
+
+  if (goalId === 'extract-selected') {
+    return {
+      goal: goalId,
+      outputFormat: 'files',
+      outputLabel: `Extract selected (${summary.selectedCount})`,
+      suggestedSettingsLabel: 'Selective decompression · Lower RAM usage',
+      reason:
+        'Only decompresses the exact files you checked in the folder tree, saving time and browser memory on large archives.',
+      complexity: summary.selectedCount > 100 ? 'moderate' : 'fast',
+      complexityNote: 'Recommended when you only need a few items from a large ZIP.',
+      warnings,
+      actionKind: 'apply',
+      actionLabel: summary.selectedCount > 0 ? `Extract selected (${summary.selectedCount})` : 'Review selection',
+      patch: { action: 'extract-selected' },
+    };
+  }
+
+  return {
+    goal: goalId,
+    outputFormat: 'zip',
+    outputLabel: 'Inspect archive contents',
+    suggestedSettingsLabel: `${summary.fileCount} files · ${summary.directoryCount} folders`,
+    reason:
+      'Preview the folder hierarchy, compression ratio, duplicate paths, and safety warnings before extracting anything into memory.',
+    complexity: 'fast',
+    complexityNote: 'Directory inspection reads headers only without full decompression.',
+    warnings,
+    actionKind: 'apply',
+    actionLabel: 'Scroll to inspector',
+    patch: { action: 'inspect' },
+  };
+}
+
+export function getArchiveCreateRecommendation(
+  fileCount: number,
+  totalBytes: number,
+  goalId: string,
+  hasMostlyCompressedFiles = false
+): SmartAssistantRecommendation<ArchiveAssistantPatch> {
+  const isLarge = totalBytes > 50 * 1024 * 1024 || fileCount > 150;
+  if (goalId === 'store-fast') {
+    return {
+      goal: goalId,
+      outputFormat: 'zip',
+      outputLabel: 'ZIP (Store)',
+      suggestedSettingsLabel: 'Level 0 · Instant packaging, zero re-compression',
+      reason:
+        'Media formats like JPG, PNG, MP4, MP3, and PDF are already compressed. Storing skips wasted CPU time while keeping everything in one .zip bundle.',
+      complexity: 'fast',
+      complexityNote: 'Fastest way to package large folders locally.',
+      warnings: isLarge ? ['Large archive will be assembled in browser memory.'] : [],
+      actionKind: 'apply',
+      actionLabel: 'Use Store mode',
+      patch: { action: 'create-zip', compressionLevel: 0 },
+    };
+  }
+
+  return {
+    goal: goalId,
+    outputFormat: 'zip',
+    outputLabel: 'ZIP (DEFLATE)',
+    suggestedSettingsLabel: `Level ${hasMostlyCompressedFiles ? 3 : 6} · Balanced size & speed`,
+    reason: hasMostlyCompressedFiles
+      ? 'Most selected files are already compressed, so a lighter DEFLATE level saves CPU time while still shrinking any text or documents.'
+      : 'Creates a universally compatible .zip archive preserving Unicode filenames and relative folder structure.',
+    complexity: isLarge ? 'moderate' : 'fast',
+    complexityNote: 'Runs locally using JSZip with cancellation support.',
+    warnings: totalBytes > 200 * 1024 * 1024 ? ['Combined size is close to the 250 MB browser recommendation.'] : [],
+    actionKind: 'apply',
+    actionLabel: 'Use recommended level',
+    patch: { action: 'create-zip', compressionLevel: hasMostlyCompressedFiles ? 3 : 6 },
+  };
+}
+

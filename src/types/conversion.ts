@@ -134,6 +134,9 @@ export interface ExtractedZipEntry {
   mimeType: string;
   isSuspiciousPath?: boolean;
   isDangerousExtension?: boolean;
+  isDuplicatePath?: boolean;
+  isOversized?: boolean;
+  blockedReason?: string;
   warningReason?: string;
 }
 
