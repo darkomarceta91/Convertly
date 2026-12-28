@@ -5,6 +5,7 @@ export type VideoResolutionPreset = 'original' | '2160p' | '1080p' | '720p' | '4
 export type VideoQualityPreset = 'high' | 'balanced' | 'smaller';
 export type VideoFpsPreset = 'original' | 60 | 30 | 24;
 export type VideoAudioMode = 'keep' | 'remove';
+export type VideoRotation = 0 | 90 | 180 | 270;
 
 export interface VideoFormatMeta {
   id: VideoOutputFormat;
@@ -82,6 +83,10 @@ export interface VideoConversionOptions {
   quality: VideoQualityPreset;
   fps: VideoFpsPreset;
   audioMode: VideoAudioMode;
+  rotation?: VideoRotation;
+  flipHorizontal?: boolean;
+  flipVertical?: boolean;
+  reverse?: boolean;
   gifStartSec: number;
   gifDurationSec: number;
   gifWidth: 320 | 480 | 640 | 800;

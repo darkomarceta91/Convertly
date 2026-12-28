@@ -7,17 +7,25 @@ import {
   Download,
   FileArchive,
   Film,
+  FlipHorizontal2,
+  FlipVertical2,
   Info,
   Loader2,
   Lock,
+  Rewind,
+  RotateCcw,
+  RotateCw,
   Square,
   Trash2,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { DropZone } from '../../DropZone';
 import { FileFormatIcon } from '../../FileFormatIcon';
 import { FileRecognitionEvent } from '../../FileRecognitionOverlay';
 import { SmartAssistantCard } from '../../SmartAssistantCard';
 import { CompressionComparison } from '../../CompressionComparison';
+import { ToggleSwitch } from '../../ToggleSwitch';
 import { CompactAudioPlayer } from '../audio/CompactAudioPlayer';
 import { CompactVideoPlayer } from './CompactVideoPlayer';
 import {
@@ -39,6 +47,7 @@ import {
   VideoOutputFormat,
   VideoQualityPreset,
   VideoResolutionPreset,
+  VideoRotation,
   convertVideoFile,
   detectVideoInputFormat,
   extractAudioFromVideo,
@@ -132,6 +141,10 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
     quality: 'balanced',
     fps: 'original',
     audioMode: 'keep',
+    rotation: 0,
+    flipHorizontal: false,
+    flipVertical: false,
+    reverse: false,
     gifStartSec: 0,
     gifDurationSec: 5,
     gifWidth: 480,
@@ -251,6 +264,13 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
     setStatus('waiting');
     setError(null);
     setProgress(null);
+    setOptions((prev) => ({
+      ...prev,
+      rotation: 0,
+      flipHorizontal: false,
+      flipVertical: false,
+      reverse: false,
+    }));
 
     if (launchIntent?.videoTargetFormat) {
       setOptions((prev) => ({ ...prev, outputFormat: launchIntent.videoTargetFormat! }));
@@ -349,7 +369,9 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
     try {
       const output = await convertVideoFile(file, options, {
         sourceDurationSec: metadata?.durationSec,
+        sourceWidth: metadata?.width,
         sourceHeight: metadata?.height,
+        sourceHasAudio: metadata?.hasAudio,
         signal: controller.signal,
         onPhase: (nextPhase, detail) => {
           setPhase(nextPhase);
@@ -358,10 +380,18 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
         onProgress: (pct) => setProgress(pct),
       });
 
+      const activeEffects: string[] = [];
+      if ((options.rotation ?? 0) !== 0) activeEffects.push(`${options.rotation}°`);
+      if (options.flipHorizontal) activeEffects.push('Flip H');
+      if (options.flipVertical) activeEffects.push('Flip V');
+      if (options.reverse) activeEffects.push('Reversed');
+      if (options.outputFormat !== 'gif' && options.audioMode === 'remove') activeEffects.push('Muted');
+      const effectsSuffix = activeEffects.length > 0 ? ` · ${activeEffects.join(' · ')}` : '';
+
       trackedUrlsRef.current.add(output.url);
       setResult(output);
       setLastResultLabel(
-        options.outputFormat === 'gif'
+        (options.outputFormat === 'gif'
           ? `GIF · ${options.gifWidth} px · ${options.gifFps} FPS`
           : `${options.outputFormat.toUpperCase()} · ${
               options.quality === 'high'
@@ -369,7 +399,7 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
                 : options.quality === 'smaller'
                 ? 'Smallest File'
                 : 'Balanced'
-            } · ${options.resolution === 'original' ? 'Original res' : options.resolution}`
+            } · ${options.resolution === 'original' ? 'Original res' : options.resolution}`) + effectsSuffix
       );
       setStatus('completed');
       setPhase('idle');
@@ -525,7 +555,9 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
             { ...options, outputFormat: fmt },
             {
               sourceDurationSec: metadata?.durationSec,
+              sourceWidth: metadata?.width,
               sourceHeight: metadata?.height,
+              sourceHasAudio: metadata?.hasAudio,
               signal: controller.signal,
               onPhase: (nextPhase, detail) => {
                 setMultiResults((prev) => ({
@@ -667,11 +699,36 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
   const formatMeta = getVideoFormatMeta(options.outputFormat);
   const isBusy = status === 'processing' || isMultiRunning;
   const selectedMaxH = getResolutionMaxHeight(options.resolution);
+  const isSideways = options.rotation === 90 || options.rotation === 270;
+  const effectiveSourceHeight = isSideways ? metadata?.width : metadata?.height;
   const wouldUpscale =
     options.outputFormat !== 'gif' &&
     selectedMaxH !== null &&
-    metadata?.height !== undefined &&
-    selectedMaxH > metadata.height;
+    effectiveSourceHeight !== undefined &&
+    selectedMaxH > effectiveSourceHeight;
+  const hasAnyTransform =
+    (options.rotation ?? 0) !== 0 ||
+    Boolean(options.flipHorizontal) ||
+    Boolean(options.flipVertical) ||
+    Boolean(options.reverse);
+  const rotateBy = (delta: 90 | -90 | 180) => {
+    setOptions((prev) => {
+      const current = prev.rotation ?? 0;
+      const next = (((current + delta) % 360) + 360) % 360 as VideoRotation;
+      return { ...prev, rotation: next };
+    });
+    resetResultOnly();
+  };
+  const resetTransforms = () => {
+    setOptions((prev) => ({
+      ...prev,
+      rotation: 0,
+      flipHorizontal: false,
+      flipVertical: false,
+      reverse: false,
+    }));
+    resetResultOnly();
+  };
   const memoryWarning = file ? estimateMemoryWarning(file.size, 'video') : null;
 
   return (
@@ -791,6 +848,11 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
                   width={metadata?.width}
                   height={metadata?.height}
                   durationSec={metadata?.durationSec}
+                  rotation={options.rotation ?? 0}
+                  flipHorizontal={Boolean(options.flipHorizontal)}
+                  flipVertical={Boolean(options.flipVertical)}
+                  reverse={Boolean(options.reverse)}
+                  muted={options.outputFormat !== 'gif' && options.audioMode === 'remove'}
                 />
               )}
 
@@ -1116,29 +1178,167 @@ export const VideoConverterPage: React.FC<VideoConverterPageProps> = ({
                     </select>
                   </label>
 
-                  {/* Audio */}
-                  <label className="space-y-1.5 block">
-                    <span className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
-                      Audio track
-                    </span>
-                    <select
-                      value={options.audioMode}
-                      disabled={isBusy}
-                      onChange={(e) => {
-                        setOptions((prev) => ({
-                          ...prev,
-                          audioMode: e.target.value as VideoAudioMode,
-                        }));
-                        resetResultOnly();
-                      }}
-                      className="w-full min-h-[40px] rounded-[10px] bg-[#F3F2EF] border border-black/[0.06] px-3 text-[13px] text-[#111113]"
-                    >
-                      <option value="keep">Keep audio (re-encoded for target)</option>
-                      <option value="remove">Remove audio (silent video)</option>
-                    </select>
-                  </label>
+                  {/* Audio / Mute */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-3 rounded-[10px] bg-[#FAF9F7] border border-black/[0.06] px-3 py-2.5">
+                      <span className="inline-flex items-center gap-2 text-[12.5px] font-medium text-[#111113]">
+                        {options.audioMode === 'remove' ? (
+                          <VolumeX size={15} className="text-[#0057FF]" />
+                        ) : (
+                          <Volume2 size={15} className="text-[#5B5B63]" />
+                        )}
+                        <span>Mute audio (remove sound)</span>
+                      </span>
+                      <ToggleSwitch
+                        size="sm"
+                        checked={options.audioMode === 'remove'}
+                        disabled={isBusy}
+                        onChange={(muted) => {
+                          setOptions((prev) => ({
+                            ...prev,
+                            audioMode: (muted ? 'remove' : 'keep') as VideoAudioMode,
+                          }));
+                          resetResultOnly();
+                        }}
+                        label="Mute video audio"
+                      />
+                    </div>
+                  </div>
                 </>
               )}
+
+              {/* Transform & Reverse (applies to MP4, WEBM, and GIF) */}
+              <div className="pt-3 border-t border-black/[0.06] space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#76767F]">
+                    Rotate, flip &amp; reverse
+                  </span>
+                  {hasAnyTransform && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={resetTransforms}
+                      className="text-[11.5px] font-semibold text-[#0057FF] hover:text-[#0046D5] disabled:opacity-40"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-5 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => rotateBy(-90)}
+                    title="Rotate 90° left (CCW)"
+                    className="press-scale flex flex-col items-center justify-center gap-1 py-2 rounded-[9px] bg-[#F3F2EF] hover:bg-[#E7E6E2] text-[#111113] disabled:opacity-40"
+                  >
+                    <RotateCcw size={14} />
+                    <span className="text-[10.5px] font-medium font-mono">-90°</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => rotateBy(90)}
+                    title="Rotate 90° right (CW)"
+                    className="press-scale flex flex-col items-center justify-center gap-1 py-2 rounded-[9px] bg-[#F3F2EF] hover:bg-[#E7E6E2] text-[#111113] disabled:opacity-40"
+                  >
+                    <RotateCw size={14} />
+                    <span className="text-[10.5px] font-medium font-mono">+90°</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => rotateBy(180)}
+                    title="Rotate 180°"
+                    className={[
+                      'press-scale flex flex-col items-center justify-center gap-1 py-2 rounded-[9px] border transition-colors disabled:opacity-40',
+                      options.rotation === 180
+                        ? 'bg-[#EEF4FF] border-[#0057FF]/35 text-[#0057FF]'
+                        : 'bg-[#F3F2EF] border-transparent hover:bg-[#E7E6E2] text-[#111113]',
+                    ].join(' ')}
+                  >
+                    <RotateCw size={14} className="rotate-90" />
+                    <span className="text-[10.5px] font-medium font-mono">180°</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    aria-pressed={Boolean(options.flipHorizontal)}
+                    onClick={() => {
+                      setOptions((prev) => ({
+                        ...prev,
+                        flipHorizontal: !prev.flipHorizontal,
+                      }));
+                      resetResultOnly();
+                    }}
+                    title="Flip horizontally (mirror)"
+                    className={[
+                      'press-scale flex flex-col items-center justify-center gap-1 py-2 rounded-[9px] border transition-colors disabled:opacity-40',
+                      options.flipHorizontal
+                        ? 'bg-[#EEF4FF] border-[#0057FF]/35 text-[#0057FF]'
+                        : 'bg-[#F3F2EF] border-transparent hover:bg-[#E7E6E2] text-[#111113]',
+                    ].join(' ')}
+                  >
+                    <FlipHorizontal2 size={14} />
+                    <span className="text-[10.5px] font-medium">Flip H</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    aria-pressed={Boolean(options.flipVertical)}
+                    onClick={() => {
+                      setOptions((prev) => ({
+                        ...prev,
+                        flipVertical: !prev.flipVertical,
+                      }));
+                      resetResultOnly();
+                    }}
+                    title="Flip vertically"
+                    className={[
+                      'press-scale flex flex-col items-center justify-center gap-1 py-2 rounded-[9px] border transition-colors disabled:opacity-40',
+                      options.flipVertical
+                        ? 'bg-[#EEF4FF] border-[#0057FF]/35 text-[#0057FF]'
+                        : 'bg-[#F3F2EF] border-transparent hover:bg-[#E7E6E2] text-[#111113]',
+                    ].join(' ')}
+                  >
+                    <FlipVertical2 size={14} />
+                    <span className="text-[10.5px] font-medium">Flip V</span>
+                  </button>
+                </div>
+
+                {(options.rotation ?? 0) !== 0 && (
+                  <p className="text-[11.5px] font-mono text-[#0057FF]">
+                    Active rotation: {options.rotation}° clockwise
+                  </p>
+                )}
+
+                <div className="flex items-center justify-between gap-3 rounded-[10px] bg-[#FAF9F7] border border-black/[0.06] px-3 py-2.5">
+                  <span className="inline-flex items-center gap-2 text-[12.5px] font-medium text-[#111113]">
+                    <Rewind size={15} className={options.reverse ? 'text-[#0057FF]' : 'text-[#5B5B63]'} />
+                    <span>Reverse video</span>
+                  </span>
+                  <ToggleSwitch
+                    size="sm"
+                    checked={Boolean(options.reverse)}
+                    disabled={isBusy}
+                    onChange={(next) => {
+                      setOptions((prev) => ({ ...prev, reverse: next }));
+                      resetResultOnly();
+                    }}
+                    label="Reverse video playback"
+                  />
+                </div>
+
+                {options.reverse && (
+                  <div className="flex items-start gap-2 rounded-[9px] bg-[#FFFBEB] border border-[#FDE68A] px-3 py-2 text-[11.5px] text-[#92400E] leading-snug">
+                    <AlertTriangle size={14} className="shrink-0 mt-0.5 text-[#D97706]" />
+                    <span>
+                      Reversing buffers decoded frames in browser memory{metadata?.durationSec && metadata.durationSec > 30 ? ` (this clip is ${Math.round(metadata.durationSec)}s)` : ''}. Best for short clips or lower resolutions like 480p–720p.
+                    </span>
+                  </div>
+                )}
+              </div>
 
               {(exportMode === 'multi'
                 ? multiFormats.includes('gif')

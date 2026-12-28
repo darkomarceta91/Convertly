@@ -80,15 +80,26 @@ export interface ConversionJob {
   height?: number;
 }
 
+export type ImageRotation = 0 | 90 | 180 | 270;
+export type ImageCropMode = 'cover' | 'exact';
+
 export interface ImageConversionOptions {
   outputFormat: ImageOutputFormat;
   quality: number; // 10 - 100
   targetSizeMB?: number; // optional target size compression
-  resizeMode: 'original' | 'dimensions' | 'percentage' | 'preset';
+  resizeMode: 'original' | 'dimensions' | 'percentage' | 'preset' | 'crop';
   width?: number;
   height?: number;
   percentage?: number; // 10 - 200
   maintainAspectRatio: boolean;
+  rotation?: ImageRotation;
+  flipHorizontal?: boolean;
+  flipVertical?: boolean;
+  cropWidth?: number;
+  cropHeight?: number;
+  cropMode?: ImageCropMode;
+  cropFocusX?: number; // 0 (left) to 1 (right), default 0.5
+  cropFocusY?: number; // 0 (top) to 1 (bottom), default 0.5
   icoSize?: 32 | 64 | 128 | 256;
   preserveTransparency: boolean;
   stripGps?: boolean;

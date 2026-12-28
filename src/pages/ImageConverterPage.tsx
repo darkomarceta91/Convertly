@@ -4,13 +4,20 @@ import {
   AlertCircle,
   AlertTriangle,
   Archive,
+  ArrowLeftRight,
   ArrowRight,
   ChevronDown,
   ClipboardPaste,
+  Crop,
   Download,
   Eye,
+  FlipHorizontal2,
+  FlipVertical2,
+  Maximize2,
   Plus,
   RefreshCw,
+  RotateCcw,
+  RotateCw,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -21,6 +28,7 @@ import {
 import { DropZone } from '../components/DropZone';
 import { StatusIndicator } from '../components/StatusIndicator';
 import { ImageCompareModal } from '../components/ImageCompareModal';
+import { ImageCropPreview } from '../components/ImageCropPreview';
 import { FormatSelector } from '../components/FormatSelector';
 import { ConversionProcessVisual } from '../components/ConversionProcessVisual';
 import { ConvertlyLogoMark } from '../components/ConvertlyLogoMark';
@@ -71,7 +79,9 @@ import {
   ConversionResultArtifact,
   HistoryEntry,
   ImageConversionOptions,
+  ImageCropMode,
   ImageOutputFormat,
+  ImageRotation,
   RecommendationGoal,
   RouteLaunchIntent,
   UserPreferences,
@@ -90,9 +100,11 @@ import {
 } from '../utils/fileUtils';
 import {
   IMAGE_OUTPUT_FORMATS,
+  computeImageOutputPlan,
   convertImageFile,
   createImagePreviewUrl,
   getImageFormatMeta,
+  getOrientedDimensions,
 } from '../services/imageConverter';
 import { probeBrowserCanvasEncoder } from '../utils/imageEncoders';
 import { downloadArtifact, downloadArtifactsAsZip, downloadBlob } from '../services/conversionManager';
@@ -159,17 +171,35 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
     resetHighlight,
   } = useScrollToDownload();
 
+  const [dimensionAnchor, setDimensionAnchor] = useState<'both' | 'width' | 'height'>('both');
+  const [editVersion, setEditVersion] = useState(0);
+  const [lastConvertedEditVersion, setLastConvertedEditVersion] = useState(-1);
+
   const [options, setOptions] = useState<ImageConversionOptions>({
     outputFormat: preferences.defaultImageFormat,
     quality: preferences.defaultImageQuality,
     resizeMode: 'original',
     maintainAspectRatio: true,
     percentage: 75,
+    rotation: 0,
+    flipHorizontal: false,
+    flipVertical: false,
+    cropMode: 'cover',
+    cropFocusX: 0.5,
+    cropFocusY: 0.5,
     icoSize: 256,
     preserveTransparency: true,
     stripGps: true,
     stripMetadata: true,
   });
+
+  const patchImageOptions = useCallback(
+    (updater: (prev: ImageConversionOptions) => ImageConversionOptions) => {
+      setOptions(updater);
+      setEditVersion((v) => v + 1);
+    },
+    []
+  );
 
   // Probe real native AVIF encoder capability once on mount
   useEffect(() => {
@@ -450,6 +480,7 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
     cancelRequestedRef.current = false;
     setIsCancelling(false);
     setIsProcessing(true);
+    const runEditVersion = editVersion;
 
     const parsedTargetMB = targetSizeEnabled ? parseFloat(targetSizeInput) : undefined;
     const effectiveOptions: ImageConversionOptions = {
@@ -598,6 +629,7 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
     cancelRequestedRef.current = false;
 
     if (successCount > 0) {
+      setLastConvertedEditVersion(runEditVersion);
       if (lastCompletedId) {
         setInspectedJobId(lastCompletedId);
       }
@@ -769,13 +801,92 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
     (recommendation.quality === undefined ||
       !getImageFormatMeta(recommendation.format).supportsQuality ||
       options.quality === recommendation.quality);
+  const hasImageTransform =
+    (options.rotation ?? 0) !== 0 ||
+    Boolean(options.flipHorizontal) ||
+    Boolean(options.flipVertical);
+  const rotateImageBy = (delta: 90 | -90 | 180) => {
+    patchImageOptions((prev) => {
+      const current = prev.rotation ?? 0;
+      const next = ((((current + delta) % 360) + 360) % 360) as ImageRotation;
+      return { ...prev, rotation: next };
+    });
+  };
+  const openCropMode = () => {
+    setShowAdvanced(true);
+    patchImageOptions((prev) => {
+      if (prev.cropWidth && prev.cropHeight) {
+        return { ...prev, resizeMode: 'crop' };
+      }
+      const refJob = jobs[0];
+      if (refJob?.width && refJob?.height) {
+        const oriented = getOrientedDimensions(refJob.width, refJob.height, prev.rotation ?? 0);
+        const side = Math.min(oriented.width, oriented.height);
+        return {
+          ...prev,
+          resizeMode: 'crop',
+          cropWidth: side,
+          cropHeight: side,
+          cropFocusX: prev.cropFocusX ?? 0.5,
+          cropFocusY: prev.cropFocusY ?? 0.5,
+        };
+      }
+      return {
+        ...prev,
+        resizeMode: 'crop',
+        cropWidth: 1080,
+        cropHeight: 1080,
+        cropFocusX: prev.cropFocusX ?? 0.5,
+        cropFocusY: prev.cropFocusY ?? 0.5,
+      };
+    });
+  };
+  const applyCropAspectPreset = (ratioW: number, ratioH: number, fixedW?: number, fixedH?: number) => {
+    const refJob = jobs[0];
+    if (fixedW && fixedH) {
+      patchImageOptions((prev) => ({
+        ...prev,
+        resizeMode: 'crop',
+        cropWidth: fixedW,
+        cropHeight: fixedH,
+      }));
+      return;
+    }
+    if (refJob?.width && refJob?.height) {
+      const oriented = getOrientedDimensions(refJob.width, refJob.height, options.rotation ?? 0);
+      const scale = Math.min(oriented.width / ratioW, oriented.height / ratioH);
+      const cw = Math.max(1, Math.round(ratioW * scale));
+      const ch = Math.max(1, Math.round(ratioH * scale));
+      patchImageOptions((prev) => ({
+        ...prev,
+        resizeMode: 'crop',
+        cropWidth: cw,
+        cropHeight: ch,
+      }));
+      return;
+    }
+    const base = 1080;
+    const cw = ratioW >= ratioH ? base : Math.round((base * ratioW) / ratioH);
+    const ch = ratioH >= ratioW ? base : Math.round((base * ratioH) / ratioW);
+    patchImageOptions((prev) => ({
+      ...prev,
+      resizeMode: 'crop',
+      cropWidth: cw,
+      cropHeight: ch,
+    }));
+  };
   const advancedSummary = [
     currentMeta.supportsQuality ? `${options.quality}%` : 'Lossless',
     targetSizeEnabled && supportsTargetSize ? `max ${targetSizeInput} MB` : null,
+    (options.rotation ?? 0) !== 0 ? `${options.rotation}°` : null,
+    options.flipHorizontal ? 'Flip H' : null,
+    options.flipVertical ? 'Flip V' : null,
     options.resizeMode === 'original'
       ? 'Original size'
       : options.resizeMode === 'percentage'
       ? `${options.percentage}% scale`
+      : options.resizeMode === 'crop'
+      ? `Crop ${options.cropWidth || '?'}×${options.cropHeight || '?'}`
       : options.width || options.height
       ? `${options.width || 'auto'}×${options.height || 'auto'}`
       : 'Custom size',
@@ -1180,17 +1291,171 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
 
             {/* Featured single-file preview strip inside the central card */}
             {jobs.length === 1 && jobs[0].previewUrl && (
-              <div className="h-[220px] sm:h-[260px] transparency-grid flex items-center justify-center p-5 sm:p-6">
-                <img
-                  src={
-                    jobs[0].result && canPreviewFormat(jobs[0].result.format)
-                      ? jobs[0].result.url
-                      : jobs[0].previewUrl
-                  }
-                  alt={jobs[0].originalName}
-                  referrerPolicy="no-referrer"
-                  className="max-h-full max-w-full object-contain rounded-[4px] shadow-[0_2px_12px_rgba(0,0,0,0.06)]"
-                />
+              <div>
+                {jobs[0].result &&
+                canPreviewFormat(jobs[0].result.format) &&
+                editVersion === lastConvertedEditVersion ? (
+                  <div className="h-[240px] sm:h-[300px] transparency-grid flex items-center justify-center p-5">
+                    <img
+                      src={jobs[0].result.url}
+                      alt={jobs[0].result.filename}
+                      referrerPolicy="no-referrer"
+                      className="max-h-full max-w-full object-contain rounded-[4px] shadow-[0_2px_12px_rgba(0,0,0,0.06)]"
+                    />
+                  </div>
+                ) : (
+                  <ImageCropPreview
+                    src={jobs[0].previewUrl}
+                    alt={jobs[0].originalName}
+                    rawWidth={jobs[0].width}
+                    rawHeight={jobs[0].height}
+                    options={options}
+                    onChangeFocus={(fx, fy) =>
+                      patchImageOptions((prev) => ({
+                        ...prev,
+                        cropFocusX: fx,
+                        cropFocusY: fy,
+                      }))
+                    }
+                  />
+                )}
+              </div>
+            )}
+
+            {/* Quick Rotate, Flip, Resize & Crop toolbar */}
+            {jobs.length > 0 && (
+              <div className="px-4 sm:px-5 py-2.5 bg-[#FAF9F7]/85 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={isProcessing}
+                    onClick={() => rotateImageBy(-90)}
+                    title="Rotate 90° left (CCW)"
+                    className="press-scale inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] bg-white border border-black/[0.08] text-[11.5px] font-medium text-[#111113] hover:bg-[#F3F2EF] disabled:opacity-40"
+                  >
+                    <RotateCcw size={13} />
+                    <span className="font-mono">-90°</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isProcessing}
+                    onClick={() => rotateImageBy(90)}
+                    title="Rotate 90° right (CW)"
+                    className="press-scale inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] bg-white border border-black/[0.08] text-[11.5px] font-medium text-[#111113] hover:bg-[#F3F2EF] disabled:opacity-40"
+                  >
+                    <RotateCw size={13} />
+                    <span className="font-mono">+90°</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isProcessing}
+                    onClick={() => rotateImageBy(180)}
+                    title="Rotate 180°"
+                    className={`press-scale inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border text-[11.5px] font-medium transition-colors disabled:opacity-40 ${
+                      options.rotation === 180
+                        ? 'bg-[#EEF4FF] border-[#0057FF]/35 text-[#0057FF]'
+                        : 'bg-white border-black/[0.08] text-[#111113] hover:bg-[#F3F2EF]'
+                    }`}
+                  >
+                    <span className="font-mono">180°</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isProcessing}
+                    aria-pressed={Boolean(options.flipHorizontal)}
+                    onClick={() =>
+                      patchImageOptions((prev) => ({
+                        ...prev,
+                        flipHorizontal: !prev.flipHorizontal,
+                      }))
+                    }
+                    title="Flip horizontally"
+                    className={`press-scale inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border text-[11.5px] font-medium transition-colors disabled:opacity-40 ${
+                      options.flipHorizontal
+                        ? 'bg-[#EEF4FF] border-[#0057FF]/35 text-[#0057FF]'
+                        : 'bg-white border-black/[0.08] text-[#111113] hover:bg-[#F3F2EF]'
+                    }`}
+                  >
+                    <FlipHorizontal2 size={13} />
+                    <span className="hidden sm:inline">Flip H</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isProcessing}
+                    aria-pressed={Boolean(options.flipVertical)}
+                    onClick={() =>
+                      patchImageOptions((prev) => ({
+                        ...prev,
+                        flipVertical: !prev.flipVertical,
+                      }))
+                    }
+                    title="Flip vertically"
+                    className={`press-scale inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border text-[11.5px] font-medium transition-colors disabled:opacity-40 ${
+                      options.flipVertical
+                        ? 'bg-[#EEF4FF] border-[#0057FF]/35 text-[#0057FF]'
+                        : 'bg-white border-black/[0.08] text-[#111113] hover:bg-[#F3F2EF]'
+                    }`}
+                  >
+                    <FlipVertical2 size={13} />
+                    <span className="hidden sm:inline">Flip V</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  {options.outputFormat !== 'ico' && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isProcessing}
+                        onClick={() => {
+                          setShowAdvanced(true);
+                          patchImageOptions((prev) => ({ ...prev, resizeMode: 'dimensions' }));
+                        }}
+                        className={`press-scale inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border text-[11.5px] font-medium transition-colors disabled:opacity-40 ${
+                          options.resizeMode === 'dimensions'
+                            ? 'bg-[#EEF4FF] border-[#0057FF]/35 text-[#0057FF]'
+                            : 'bg-white border-black/[0.08] text-[#111113] hover:bg-[#F3F2EF]'
+                        }`}
+                      >
+                        <Maximize2 size={12.5} />
+                        <span>Resize</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isProcessing}
+                        onClick={openCropMode}
+                        className={`press-scale inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border text-[11.5px] font-medium transition-colors disabled:opacity-40 ${
+                          options.resizeMode === 'crop'
+                            ? 'bg-[#EEF4FF] border-[#0057FF]/35 text-[#0057FF]'
+                            : 'bg-white border-black/[0.08] text-[#111113] hover:bg-[#F3F2EF]'
+                        }`}
+                      >
+                        <Crop size={12.5} />
+                        <span>Crop</span>
+                      </button>
+                    </>
+                  )}
+                  {(hasImageTransform || options.resizeMode === 'crop') && (
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() =>
+                        patchImageOptions((prev) => ({
+                          ...prev,
+                          rotation: 0,
+                          flipHorizontal: false,
+                          flipVertical: false,
+                          resizeMode: prev.resizeMode === 'crop' ? 'original' : prev.resizeMode,
+                          cropFocusX: 0.5,
+                          cropFocusY: 0.5,
+                        }))
+                      }
+                      className="px-2 py-1.5 rounded-[8px] text-[11.5px] font-semibold text-[#5B5B63] hover:text-[#111113] disabled:opacity-40"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -1218,10 +1483,25 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
                   >
                     {jobs.length > 1 && (
                       <div className="w-16 h-16 rounded-[10px] shadow-[0_0_0_1px_rgba(0,0,0,0.08)] transparency-grid overflow-hidden shrink-0 flex items-center justify-center">
-                        {job.result && canPreviewFormat(job.result.format) ? (
+                        {job.result &&
+                        canPreviewFormat(job.result.format) &&
+                        editVersion === lastConvertedEditVersion ? (
                           <img src={job.result.url} alt={job.result.filename} className="w-full h-full object-contain p-1" />
                         ) : job.previewUrl ? (
-                          <img src={job.previewUrl} alt={job.originalName} className="w-full h-full object-contain p-1" />
+                          <img
+                            src={job.previewUrl}
+                            alt={job.originalName}
+                            style={
+                              hasImageTransform
+                                ? {
+                                    transform: `scale(${options.flipHorizontal ? -1 : 1}, ${
+                                      options.flipVertical ? -1 : 1
+                                    }) rotate(${options.rotation ?? 0}deg)`,
+                                  }
+                                : undefined
+                            }
+                            className="w-full h-full object-contain p-1 transition-transform duration-150"
+                          />
                         ) : (
                           <span className="font-mono text-[10px] text-[#888891]">{job.originalFormat}</span>
                         )}
@@ -2000,16 +2280,17 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
               </div>
             )}
 
-            {/* Output Dimensions */}
+            {/* Output Dimensions & Crop */}
             {options.outputFormat !== 'ico' && (
               <div className="pt-5 border-t border-black/[0.06] space-y-3">
                 <label className="block text-[12.5px] font-semibold text-[#111113]">
-                  Output dimensions
+                  Output dimensions &amp; crop
                 </label>
-                <div className="grid grid-cols-2 gap-0.5 p-1 bg-[#F2F1EE] rounded-[10px] text-[12px]">
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-0.5 p-1 bg-[#F2F1EE] rounded-[10px] text-[12px]">
                   {([
                     ['original', 'Original'],
-                    ['dimensions', 'Dimensions'],
+                    ['dimensions', 'Resize'],
+                    ['crop', 'Crop'],
                     ['percentage', 'Scale %'],
                     ['preset', 'Preset'],
                   ] as const).map(([mode, label]) => {
@@ -2018,7 +2299,13 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
                       <button
                         key={mode}
                         type="button"
-                        onClick={() => setOptions((prev) => ({ ...prev, resizeMode: mode }))}
+                        onClick={() => {
+                          if (mode === 'crop') {
+                            openCropMode();
+                          } else {
+                            patchImageOptions((prev) => ({ ...prev, resizeMode: mode }));
+                          }
+                        }}
                         className={`relative py-1.5 rounded-[7px] font-medium transition-colors whitespace-nowrap ${
                           active ? 'text-[#111113]' : 'text-[#5B5B63] hover:text-[#111113]'
                         }`}
@@ -2037,63 +2324,300 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
                   })}
                 </div>
 
-                {options.resizeMode === 'dimensions' && (
-                  <div className="space-y-3 pt-1 animate-fade-in">
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div className="relative">
-                        <span className="absolute left-2.5 top-1/2 -translate-y-1/2 font-mono text-[11px] font-medium text-[#888891]">
-                          W
-                        </span>
-                        <input
-                          type="number"
-                          min={1}
-                          max={12000}
-                          placeholder="Auto"
-                          aria-label="Width in pixels"
-                          value={options.width ?? ''}
-                          onChange={(e) =>
-                            setOptions((prev) => ({
+                {options.resizeMode === 'dimensions' && (() => {
+                  const refJob = jobs[0];
+                  const oriented =
+                    refJob?.width && refJob?.height
+                      ? getOrientedDimensions(refJob.width, refJob.height, options.rotation ?? 0)
+                      : null;
+                  const ratio = oriented ? oriented.width / oriented.height : null;
+                  const autoH =
+                    ratio && options.width ? Math.max(1, Math.round(options.width / ratio)) : undefined;
+                  const autoW =
+                    ratio && options.height ? Math.max(1, Math.round(options.height * ratio)) : undefined;
+
+                  return (
+                    <div className="space-y-3 pt-1 animate-fade-in">
+                      <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#FAF9F7] border border-black/[0.06] rounded-[9px] text-[11.5px]">
+                        {([
+                          ['width', 'By width'],
+                          ['height', 'By height'],
+                          ['both', 'W × H'],
+                        ] as const).map(([anchor, label]) => (
+                          <button
+                            key={anchor}
+                            type="button"
+                            onClick={() => {
+                              setDimensionAnchor(anchor);
+                              if (anchor === 'width') {
+                                patchImageOptions((prev) => ({
+                                  ...prev,
+                                  height: undefined,
+                                  maintainAspectRatio: true,
+                                }));
+                              } else if (anchor === 'height') {
+                                patchImageOptions((prev) => ({
+                                  ...prev,
+                                  width: undefined,
+                                  maintainAspectRatio: true,
+                                }));
+                              }
+                            }}
+                            className={`py-1.5 rounded-[7px] font-medium transition-colors ${
+                              dimensionAnchor === anchor
+                                ? 'bg-white text-[#111113] shadow-sm font-semibold'
+                                : 'text-[#5B5B63] hover:text-[#111113]'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="relative">
+                          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 font-mono text-[11px] font-medium text-[#888891]">
+                            W
+                          </span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={12000}
+                            disabled={dimensionAnchor === 'height'}
+                            placeholder={
+                              dimensionAnchor === 'height' && autoW ? `${autoW} (auto)` : 'Auto'
+                            }
+                            aria-label="Width in pixels"
+                            value={dimensionAnchor === 'height' ? '' : options.width ?? ''}
+                            onChange={(e) =>
+                              patchImageOptions((prev) => ({
+                                ...prev,
+                                width: e.target.value ? Number(e.target.value) : undefined,
+                                ...(dimensionAnchor === 'width'
+                                  ? { height: undefined, maintainAspectRatio: true }
+                                  : {}),
+                              }))
+                            }
+                            className="w-full rounded-[9px] border border-black/[0.12] pl-7 pr-2.5 py-1.5 font-mono text-[13px] tabular-nums focus:border-[#0057FF] outline-none disabled:bg-[#F3F2EF] disabled:text-[#888891]"
+                          />
+                        </div>
+                        <div className="relative">
+                          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 font-mono text-[11px] font-medium text-[#888891]">
+                            H
+                          </span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={12000}
+                            disabled={dimensionAnchor === 'width'}
+                            placeholder={
+                              dimensionAnchor === 'width' && autoH ? `${autoH} (auto)` : 'Auto'
+                            }
+                            aria-label="Height in pixels"
+                            value={dimensionAnchor === 'width' ? '' : options.height ?? ''}
+                            onChange={(e) =>
+                              patchImageOptions((prev) => ({
+                                ...prev,
+                                height: e.target.value ? Number(e.target.value) : undefined,
+                                ...(dimensionAnchor === 'height'
+                                  ? { width: undefined, maintainAspectRatio: true }
+                                  : {}),
+                              }))
+                            }
+                            className="w-full rounded-[9px] border border-black/[0.12] pl-7 pr-2.5 py-1.5 font-mono text-[13px] tabular-nums focus:border-[#0057FF] outline-none disabled:bg-[#F3F2EF] disabled:text-[#888891]"
+                          />
+                        </div>
+                      </div>
+
+                      {dimensionAnchor === 'both' ? (
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="text-[12.5px] text-[#42424A]">Lock aspect ratio</span>
+                          <ToggleSwitch
+                            size="sm"
+                            checked={options.maintainAspectRatio}
+                            onChange={(next) =>
+                              patchImageOptions((prev) => ({ ...prev, maintainAspectRatio: next }))
+                            }
+                            label="Maintain aspect ratio"
+                          />
+                        </div>
+                      ) : (
+                        <p className="text-[11.5px] text-[#76767F]">
+                          {dimensionAnchor === 'width'
+                            ? 'Height scales automatically to keep the original proportions.'
+                            : 'Width scales automatically to keep the original proportions.'}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {options.resizeMode === 'crop' && (() => {
+                  const cropMode: ImageCropMode = options.cropMode ?? 'cover';
+                  const fx = options.cropFocusX ?? 0.5;
+                  const fy = options.cropFocusY ?? 0.5;
+                  const anchorStops = [0, 0.5, 1];
+                  return (
+                    <div className="space-y-3.5 pt-1 animate-fade-in">
+                      {/* Quick crop aspect & dimension presets */}
+                      <div className="flex flex-wrap gap-1.5">
+                        {([
+                          { label: '1:1', rw: 1, rh: 1 },
+                          { label: '4:3', rw: 4, rh: 3 },
+                          { label: '16:9', rw: 16, rh: 9 },
+                          { label: '9:16', rw: 9, rh: 16 },
+                          { label: '4:5', rw: 4, rh: 5 },
+                          { label: '1200×630', rw: 1200, rh: 630, fw: 1200, fh: 630 },
+                        ] as Array<{ label: string; rw: number; rh: number; fw?: number; fh?: number }>).map(
+                          (p) => (
+                            <button
+                              key={p.label}
+                              type="button"
+                              onClick={() => applyCropAspectPreset(p.rw, p.rh, p.fw, p.fh)}
+                              className="press-scale px-2.5 py-1 rounded-[7px] bg-[#F2F1EE] hover:bg-[#E6E5E0] text-[#111113] font-mono text-[11px] font-medium"
+                            >
+                              {p.label}
+                            </button>
+                          )
+                        )}
+                      </div>
+
+                      {/* Exact crop W × H with swap button */}
+                      <div className="flex items-center gap-2">
+                        <div className="relative flex-1">
+                          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 font-mono text-[11px] font-medium text-[#888891]">
+                            W
+                          </span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={12000}
+                            placeholder="Width"
+                            aria-label="Crop width in pixels"
+                            value={options.cropWidth ?? ''}
+                            onChange={(e) =>
+                              patchImageOptions((prev) => ({
+                                ...prev,
+                                cropWidth: e.target.value ? Math.max(1, Number(e.target.value)) : undefined,
+                              }))
+                            }
+                            className="w-full rounded-[9px] border border-black/[0.12] pl-7 pr-2.5 py-1.5 font-mono text-[13px] tabular-nums focus:border-[#0057FF] outline-none"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          title="Swap width and height"
+                          onClick={() =>
+                            patchImageOptions((prev) => ({
                               ...prev,
-                              width: e.target.value ? Number(e.target.value) : undefined,
+                              cropWidth: prev.cropHeight,
+                              cropHeight: prev.cropWidth,
                             }))
                           }
-                          className="w-full rounded-[9px] border border-black/[0.12] pl-7 pr-2.5 py-1.5 font-mono text-[13px] tabular-nums focus:border-[#0057FF] outline-none"
-                        />
+                          className="press-scale shrink-0 w-9 h-9 rounded-[9px] bg-[#F2F1EE] hover:bg-[#E6E5E0] flex items-center justify-center text-[#5B5B63] hover:text-[#111113]"
+                        >
+                          <ArrowLeftRight size={14} />
+                        </button>
+                        <div className="relative flex-1">
+                          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 font-mono text-[11px] font-medium text-[#888891]">
+                            H
+                          </span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={12000}
+                            placeholder="Height"
+                            aria-label="Crop height in pixels"
+                            value={options.cropHeight ?? ''}
+                            onChange={(e) =>
+                              patchImageOptions((prev) => ({
+                                ...prev,
+                                cropHeight: e.target.value ? Math.max(1, Number(e.target.value)) : undefined,
+                              }))
+                            }
+                            className="w-full rounded-[9px] border border-black/[0.12] pl-7 pr-2.5 py-1.5 font-mono text-[13px] tabular-nums focus:border-[#0057FF] outline-none"
+                          />
+                        </div>
                       </div>
-                      <div className="relative">
-                        <span className="absolute left-2.5 top-1/2 -translate-y-1/2 font-mono text-[11px] font-medium text-[#888891]">
-                          H
-                        </span>
-                        <input
-                          type="number"
-                          min={1}
-                          max={12000}
-                          placeholder="Auto"
-                          aria-label="Height in pixels"
-                          value={options.height ?? ''}
-                          onChange={(e) =>
-                            setOptions((prev) => ({
-                              ...prev,
-                              height: e.target.value ? Number(e.target.value) : undefined,
-                            }))
-                          }
-                          className="w-full rounded-[9px] border border-black/[0.12] pl-7 pr-2.5 py-1.5 font-mono text-[13px] tabular-nums focus:border-[#0057FF] outline-none"
-                        />
+
+                      {/* Crop mode + 3x3 anchor grid */}
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex-1 min-w-[180px] space-y-1.5">
+                          <div className="grid grid-cols-2 gap-0.5 p-0.5 bg-[#FAF9F7] border border-black/[0.06] rounded-[9px] text-[11.5px]">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                patchImageOptions((prev) => ({ ...prev, cropMode: 'cover' }))
+                              }
+                              className={`py-1.5 rounded-[7px] font-medium transition-colors ${
+                                cropMode === 'cover'
+                                  ? 'bg-white text-[#111113] shadow-sm font-semibold'
+                                  : 'text-[#5B5B63] hover:text-[#111113]'
+                              }`}
+                            >
+                              Fill &amp; crop
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                patchImageOptions((prev) => ({ ...prev, cropMode: 'exact' }))
+                              }
+                              className={`py-1.5 rounded-[7px] font-medium transition-colors ${
+                                cropMode === 'exact'
+                                  ? 'bg-white text-[#111113] shadow-sm font-semibold'
+                                  : 'text-[#5B5B63] hover:text-[#111113]'
+                              }`}
+                            >
+                              Exact cut
+                            </button>
+                          </div>
+                          <p className="text-[11px] text-[#76767F] leading-snug">
+                            {cropMode === 'cover'
+                              ? 'Scales proportionally to fill the exact W×H, trimming excess edges.'
+                              : 'Cuts an exact W×H pixel area without resizing. Drag the frame above.'}
+                          </p>
+                        </div>
+
+                        {/* 3x3 anchor selector */}
+                        <div className="shrink-0 space-y-1">
+                          <span className="block text-[10px] font-semibold uppercase tracking-[0.05em] text-[#888891] text-center">
+                            Position
+                          </span>
+                          <div className="grid grid-cols-3 gap-1 p-1 rounded-[9px] bg-[#FAF9F7] border border-black/[0.06]">
+                            {anchorStops.flatMap((ay) =>
+                              anchorStops.map((ax) => {
+                                const active = Math.abs(fx - ax) < 0.08 && Math.abs(fy - ay) < 0.08;
+                                return (
+                                  <button
+                                    key={`${ax}-${ay}`}
+                                    type="button"
+                                    title="Set crop position"
+                                    onClick={() =>
+                                      patchImageOptions((prev) => ({
+                                        ...prev,
+                                        cropFocusX: ax,
+                                        cropFocusY: ay,
+                                      }))
+                                    }
+                                    className={`w-5 h-5 rounded-[4px] flex items-center justify-center transition-colors ${
+                                      active ? 'bg-[#0057FF]' : 'bg-white hover:bg-[#E6E5E0]'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`w-1.5 h-1.5 rounded-full ${
+                                        active ? 'bg-white' : 'bg-[#9999A2]'
+                                      }`}
+                                    />
+                                  </button>
+                                );
+                              })
+                            )}
+                          </div>
+                        </div>
                       </div>
                     </div>
-                    <div className="flex items-center justify-between gap-3">
-                      <span className="text-[12.5px] text-[#42424A]">Lock aspect ratio</span>
-                      <ToggleSwitch
-                        size="sm"
-                        checked={options.maintainAspectRatio}
-                        onChange={(next) =>
-                          setOptions((prev) => ({ ...prev, maintainAspectRatio: next }))
-                        }
-                        label="Maintain aspect ratio"
-                      />
-                    </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {options.resizeMode === 'percentage' && (
                   <div className="space-y-2.5 pt-1 animate-fade-in">
@@ -2111,7 +2635,7 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
                       value={options.percentage ?? 75}
                       style={{ '--range-progress': scaleProgress } as React.CSSProperties}
                       onChange={(e) =>
-                        setOptions((prev) => ({ ...prev, percentage: Number(e.target.value) }))
+                        patchImageOptions((prev) => ({ ...prev, percentage: Number(e.target.value) }))
                       }
                       className="convertly-slider w-full"
                     />
@@ -2133,7 +2657,7 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
                               key={preset.id}
                               type="button"
                               onClick={() =>
-                                setOptions((prev) => ({
+                                patchImageOptions((prev) => ({
                                   ...prev,
                                   width: preset.width,
                                   height: preset.height,
@@ -2155,41 +2679,33 @@ export const ImageConverterPage: React.FC<ImageConverterPageProps> = ({
                   </div>
                 )}
 
-                {jobs[0]?.width && jobs[0]?.height && options.resizeMode !== 'original' && (() => {
-                  const sw = jobs[0].width!;
-                  const sh = jobs[0].height!;
-                  let outW = sw;
-                  let outH = sh;
-                  if (options.resizeMode === 'percentage' && options.percentage) {
-                    const s = Math.max(0.05, Math.min(3, options.percentage / 100));
-                    outW = Math.max(1, Math.round(sw * s));
-                    outH = Math.max(1, Math.round(sh * s));
-                  } else if (options.width || options.height) {
-                    if (options.maintainAspectRatio) {
-                      const ratio = sw / sh;
-                      if (options.width && options.height) {
-                        const s = Math.min(options.width / sw, options.height / sh);
-                        outW = Math.max(1, Math.round(sw * s));
-                        outH = Math.max(1, Math.round(sh * s));
-                      } else if (options.width) {
-                        outW = options.width;
-                        outH = Math.max(1, Math.round(options.width / ratio));
-                      } else if (options.height) {
-                        outH = options.height;
-                        outW = Math.max(1, Math.round(options.height * ratio));
-                      }
-                    } else {
-                      outW = options.width || sw;
-                      outH = options.height || sh;
-                    }
-                  }
-                  const upscaling = outW > sw || outH > sh;
+                {jobs[0]?.width && jobs[0]?.height && (options.resizeMode !== 'original' || hasImageTransform) && (() => {
+                  const plan = computeImageOutputPlan(jobs[0].width!, jobs[0].height!, options);
+                  const upscaling =
+                    options.resizeMode === 'crop'
+                      ? plan.width > plan.sw || plan.height > plan.sh
+                      : plan.width > plan.orientedWidth || plan.height > plan.orientedHeight;
                   return (
                     <div className="space-y-1.5 pt-1">
                       <p className="text-[11.5px] font-mono text-[#5B5B63] tabular-nums">
-                        {sw}×{sh} → <strong className={upscaling ? 'text-[#B45309]' : 'text-[#0057FF]'}>{outW}×{outH} px</strong>
+                        {plan.orientedWidth}×{plan.orientedHeight} →{' '}
+                        <strong className={upscaling ? 'text-[#B45309]' : 'text-[#0057FF]'}>
+                          {plan.width}×{plan.height} px
+                        </strong>
+                        {options.resizeMode === 'crop' && (
+                          <span className="text-[#888891]">
+                            {' '}
+                            (crop {Math.round(plan.sw)}×{Math.round(plan.sh)})
+                          </span>
+                        )}
                       </p>
-                      {upscaling && (
+                      {plan.clampedCrop && (
+                        <p className="flex items-start gap-1.5 text-[11.5px] text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-[8px] px-2.5 py-1.5">
+                          <AlertTriangle size={12.5} className="shrink-0 mt-0.5 text-[#D97706]" />
+                          <span>Requested exact cut is larger than the image and will be capped to {plan.width}×{plan.height}.</span>
+                        </p>
+                      )}
+                      {upscaling && !plan.clampedCrop && (
                         <p className="flex items-start gap-1.5 text-[11.5px] text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-[8px] px-2.5 py-1.5">
                           <AlertTriangle size={12.5} className="shrink-0 mt-0.5 text-[#D97706]" />
                           <span>Enlarging beyond original resolution may reduce sharpness.</span>

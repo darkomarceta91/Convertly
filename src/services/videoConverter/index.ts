@@ -13,20 +13,55 @@ import {
 
 export * from './types';
 
+function buildTransformFilters(options: VideoConversionOptions): string[] {
+  const filters: string[] = [];
+  const rotation = options.rotation ?? 0;
+  if (rotation === 90) {
+    filters.push('transpose=1');
+  } else if (rotation === 180) {
+    filters.push('hflip', 'vflip');
+  } else if (rotation === 270) {
+    filters.push('transpose=2');
+  }
+  // Apply flips after rotation to match CSS `scale(fx, fy) rotate(Rdeg)` preview order.
+  if (options.flipHorizontal) {
+    filters.push('hflip');
+  }
+  if (options.flipVertical) {
+    filters.push('vflip');
+  }
+  return filters;
+}
+
 export function buildVideoFFmpegArgs(
   inputPath: string,
   outputPath: string,
   options: VideoConversionOptions,
-  sourceHeight?: number
+  sourceHeight?: number,
+  sourceWidth?: number,
+  sourceHasAudio?: boolean
 ): string[] {
+  const transformFilters = buildTransformFilters(options);
+  const rotation = options.rotation ?? 0;
+  const isSideways = rotation === 90 || rotation === 270;
+  const effectiveSourceHeight = isSideways ? sourceWidth : sourceHeight;
+
   if (options.outputFormat === 'gif') {
     const start = Math.max(0, Number.isFinite(options.gifStartSec) ? options.gifStartSec : 0);
     const duration = Math.max(0.5, Math.min(30, Number.isFinite(options.gifDurationSec) ? options.gifDurationSec : 5));
     const fps = options.gifFps || 10;
     const width = options.gifWidth || 480;
+    const gifStages: string[] = [
+      ...transformFilters,
+      `fps=${fps}`,
+      `scale='min(iw,${width})':-1:flags=lanczos`,
+    ];
+    if (options.reverse) {
+      gifStages.push('reverse');
+    }
     // Never upscale beyond source width when scaling for GIF
     const filter =
-      `fps=${fps},scale='min(iw,${width})':-1:flags=lanczos,` +
+      `${gifStages.join(',')},` +
       `split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3`;
 
     return [
@@ -46,11 +81,11 @@ export function buildVideoFFmpegArgs(
 
   const args: string[] = ['-i', inputPath];
 
-  // Video filter: never upscale beyond source height, and always guarantee even
-  // dimensions for MP4 (libx264 with yuv420p fails on odd width or height).
+  // Video filter: rotate/flip first, then scale without upscaling (using rotated height)
+  // and always guarantee even dimensions for MP4 (libx264 with yuv420p fails on odd width/height).
   const targetMaxH = getResolutionMaxHeight(options.resolution);
-  const filters: string[] = [];
-  if (targetMaxH !== null && (!sourceHeight || sourceHeight > targetMaxH)) {
+  const filters: string[] = [...transformFilters];
+  if (targetMaxH !== null && (!effectiveSourceHeight || effectiveSourceHeight > targetMaxH)) {
     // scale=-2:'min(ih,TARGET)' guarantees even width; trunc(min(ih,TARGET)/2)*2 guarantees even height too.
     if (options.outputFormat === 'mp4') {
       filters.push(`scale=-2:'trunc(min(ih,${targetMaxH})/2)*2'`);
@@ -63,9 +98,16 @@ export function buildVideoFFmpegArgs(
   if (options.fps !== 'original') {
     filters.push(`fps=${options.fps}`);
   }
+  // Reverse after scaling/fps to minimize frame buffering in single-threaded WASM RAM.
+  if (options.reverse) {
+    filters.push('reverse');
+  }
   if (filters.length > 0) {
     args.push('-vf', filters.join(','));
   }
+
+  const dropAudio = options.audioMode === 'remove' || (options.reverse && sourceHasAudio === false);
+  const reverseAudio = Boolean(options.reverse) && !dropAudio;
 
   if (options.outputFormat === 'mp4') {
     const crf =
@@ -82,9 +124,12 @@ export function buildVideoFFmpegArgs(
       '-movflags',
       '+faststart'
     );
-    if (options.audioMode === 'remove') {
+    if (dropAudio) {
       args.push('-an');
     } else {
+      if (reverseAudio) {
+        args.push('-af', 'areverse');
+      }
       args.push('-c:a', 'aac', '-b:a', options.quality === 'smaller' ? '96k' : '128k');
     }
   } else if (options.outputFormat === 'webm') {
@@ -104,9 +149,12 @@ export function buildVideoFFmpegArgs(
       '-cpu-used',
       '5'
     );
-    if (options.audioMode === 'remove') {
+    if (dropAudio) {
       args.push('-an');
     } else {
+      if (reverseAudio) {
+        args.push('-af', 'areverse');
+      }
       args.push('-c:a', 'libvorbis', '-b:a', options.quality === 'smaller' ? '96k' : '128k');
     }
   }
@@ -120,7 +168,9 @@ export async function convertVideoFile(
   options: VideoConversionOptions,
   callbacks: {
     sourceDurationSec?: number;
+    sourceWidth?: number;
     sourceHeight?: number;
+    sourceHasAudio?: boolean;
     signal?: AbortSignal;
     onPhase?: (phase: MediaEnginePhase, detail?: string) => void;
     onProgress?: (percent: number | null) => void;
@@ -142,19 +192,46 @@ export async function convertVideoFile(
       ? Math.max(0.5, Math.min(options.gifDurationSec, callbacks.sourceDurationSec ?? options.gifDurationSec))
       : callbacks.sourceDurationSec;
 
-  const { data } = await runFFmpegJob({
-    inputFile: file,
-    inputExt,
-    outputExt: meta.extension,
-    expectedDurationSec,
-    signal: callbacks.signal,
-    onPhase: callbacks.onPhase,
-    onProgress: callbacks.onProgress,
-    args: (inPath, outPath) =>
-      buildVideoFFmpegArgs(inPath, outPath, options, callbacks.sourceHeight),
-  });
+  const runWithAudioFlag = (hasAudioFlag: boolean | undefined) =>
+    runFFmpegJob({
+      inputFile: file,
+      inputExt,
+      outputExt: meta.extension,
+      expectedDurationSec,
+      signal: callbacks.signal,
+      onPhase: callbacks.onPhase,
+      onProgress: callbacks.onProgress,
+      args: (inPath, outPath) =>
+        buildVideoFFmpegArgs(
+          inPath,
+          outPath,
+          options,
+          callbacks.sourceHeight,
+          callbacks.sourceWidth,
+          hasAudioFlag
+        ),
+    });
 
-  const blob = new Blob([data as Uint8Array<ArrayBuffer>], { type: meta.mimeType });
+  let jobOutput: Awaited<ReturnType<typeof runFFmpegJob>>;
+  try {
+    jobOutput = await runWithAudioFlag(callbacks.sourceHasAudio);
+  } catch (err) {
+    const canRetrySilent =
+      !callbacks.signal?.aborted &&
+      options.outputFormat !== 'gif' &&
+      Boolean(options.reverse) &&
+      options.audioMode === 'keep' &&
+      callbacks.sourceHasAudio === undefined &&
+      err instanceof Error &&
+      /does not contain any stream|matches no streams|Conversion failed/i.test(err.message);
+    if (!canRetrySilent) {
+      throw err;
+    }
+    // Retry without audio reverse if the unprobed source clip had no audio stream.
+    jobOutput = await runWithAudioFlag(false);
+  }
+
+  const blob = new Blob([jobOutput.data as Uint8Array<ArrayBuffer>], { type: meta.mimeType });
 
   if (blob.size === 0) {
     throw new Error('Conversion produced an empty video file.');

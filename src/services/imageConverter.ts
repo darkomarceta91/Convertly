@@ -374,49 +374,164 @@ function canvasToBlob(canvas: HTMLCanvasElement, mimeType: string, quality?: num
   });
 }
 
-function computeTargetDimensions(
+export interface ImageOutputPlan {
+  orientedWidth: number;
+  orientedHeight: number;
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+  width: number;
+  height: number;
+  clampedCrop?: boolean;
+}
+
+export function getOrientedDimensions(
   srcWidth: number,
   srcHeight: number,
-  options: ImageConversionOptions
+  rotation: number = 0
 ): { width: number; height: number } {
-  if (options.resizeMode === 'percentage' && options.percentage) {
-    const scale = Math.max(0.05, Math.min(3, options.percentage / 100));
+  const norm = (((rotation % 360) + 360) % 360);
+  if (norm === 90 || norm === 270) {
+    return { width: srcHeight, height: srcWidth };
+  }
+  return { width: srcWidth, height: srcHeight };
+}
+
+/**
+ * Shared math for both live preview and actual canvas export so crop boxes
+ * and output dimensions match pixel-for-pixel.
+ */
+export function computeImageOutputPlan(
+  rawSrcWidth: number,
+  rawSrcHeight: number,
+  options: ImageConversionOptions
+): ImageOutputPlan {
+  const oriented = getOrientedDimensions(rawSrcWidth, rawSrcHeight, options.rotation ?? 0);
+  const srcWidth = Math.max(1, oriented.width);
+  const srcHeight = Math.max(1, oriented.height);
+
+  if (options.resizeMode === 'crop') {
+    const reqW = options.cropWidth && options.cropWidth > 0 ? Math.round(options.cropWidth) : srcWidth;
+    const reqH = options.cropHeight && options.cropHeight > 0 ? Math.round(options.cropHeight) : srcHeight;
+    const focusX = Math.max(0, Math.min(1, options.cropFocusX ?? 0.5));
+    const focusY = Math.max(0, Math.min(1, options.cropFocusY ?? 0.5));
+    const mode = options.cropMode ?? 'cover';
+
+    if (mode === 'exact') {
+      const clampedCrop = reqW > srcWidth || reqH > srcHeight;
+      const cw = Math.max(1, Math.min(reqW, srcWidth));
+      const ch = Math.max(1, Math.min(reqH, srcHeight));
+      const sx = Math.round((srcWidth - cw) * focusX);
+      const sy = Math.round((srcHeight - ch) * focusY);
+      return {
+        orientedWidth: srcWidth,
+        orientedHeight: srcHeight,
+        sx,
+        sy,
+        sw: cw,
+        sh: ch,
+        width: cw,
+        height: ch,
+        clampedCrop,
+      };
+    }
+
+    // Cover & crop: scale proportionally to fill reqW × reqH without distortion, trimming excess edges.
+    const scale = Math.max(reqW / srcWidth, reqH / srcHeight);
+    const cropSrcW = Math.min(srcWidth, reqW / scale);
+    const cropSrcH = Math.min(srcHeight, reqH / scale);
+    const sx = Math.max(0, Math.min(srcWidth - cropSrcW, (srcWidth - cropSrcW) * focusX));
+    const sy = Math.max(0, Math.min(srcHeight - cropSrcH, (srcHeight - cropSrcH) * focusY));
     return {
-      width: Math.max(1, Math.round(srcWidth * scale)),
-      height: Math.max(1, Math.round(srcHeight * scale)),
+      orientedWidth: srcWidth,
+      orientedHeight: srcHeight,
+      sx,
+      sy,
+      sw: cropSrcW,
+      sh: cropSrcH,
+      width: reqW,
+      height: reqH,
     };
   }
 
-  if (options.resizeMode === 'dimensions' || options.resizeMode === 'preset') {
+  let width = srcWidth;
+  let height = srcHeight;
+
+  if (options.resizeMode === 'percentage' && options.percentage) {
+    const scale = Math.max(0.05, Math.min(3, options.percentage / 100));
+    width = Math.max(1, Math.round(srcWidth * scale));
+    height = Math.max(1, Math.round(srcHeight * scale));
+  } else if (options.resizeMode === 'dimensions' || options.resizeMode === 'preset') {
     const reqW = options.width && options.width > 0 ? Math.round(options.width) : undefined;
     const reqH = options.height && options.height > 0 ? Math.round(options.height) : undefined;
 
-    if (!reqW && !reqH) return { width: srcWidth, height: srcHeight };
-
-    if (options.maintainAspectRatio) {
-      const ratio = srcWidth / srcHeight;
-      if (reqW && reqH) {
-        const scale = Math.min(reqW / srcWidth, reqH / srcHeight);
-        return {
-          width: Math.max(1, Math.round(srcWidth * scale)),
-          height: Math.max(1, Math.round(srcHeight * scale)),
-        };
-      }
-      if (reqW) {
-        return { width: reqW, height: Math.max(1, Math.round(reqW / ratio)) };
-      }
-      if (reqH) {
-        return { width: Math.max(1, Math.round(reqH * ratio)), height: reqH };
+    if (reqW || reqH) {
+      if (options.maintainAspectRatio) {
+        const ratio = srcWidth / srcHeight;
+        if (reqW && reqH) {
+          const scale = Math.min(reqW / srcWidth, reqH / srcHeight);
+          width = Math.max(1, Math.round(srcWidth * scale));
+          height = Math.max(1, Math.round(srcHeight * scale));
+        } else if (reqW) {
+          width = reqW;
+          height = Math.max(1, Math.round(reqW / ratio));
+        } else if (reqH) {
+          width = Math.max(1, Math.round(reqH * ratio));
+          height = reqH;
+        }
+      } else {
+        width = reqW || srcWidth;
+        height = reqH || srcHeight;
       }
     }
-
-    return {
-      width: reqW || srcWidth,
-      height: reqH || srcHeight,
-    };
   }
 
-  return { width: srcWidth, height: srcHeight };
+  return {
+    orientedWidth: srcWidth,
+    orientedHeight: srcHeight,
+    sx: 0,
+    sy: 0,
+    sw: srcWidth,
+    sh: srcHeight,
+    width,
+    height,
+  };
+}
+
+/**
+ * Applies rotation first and flips second in display space, matching CSS
+ * `transform: scale(fx, fy) rotate(Rdeg)` so preview and output are identical.
+ */
+function applyOrientationToCanvas(
+  source: HTMLCanvasElement,
+  rotation: number = 0,
+  flipHorizontal: boolean = false,
+  flipVertical: boolean = false
+): HTMLCanvasElement {
+  const norm = (((rotation % 360) + 360) % 360);
+  if (norm === 0 && !flipHorizontal && !flipVertical) {
+    return source;
+  }
+
+  const outDims = getOrientedDimensions(source.width, source.height, norm);
+  const orientedCanvas = document.createElement('canvas');
+  orientedCanvas.width = outDims.width;
+  orientedCanvas.height = outDims.height;
+
+  const ctx = orientedCanvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Could not create canvas context for image transformation.');
+  }
+
+  ctx.save();
+  ctx.translate(outDims.width / 2, outDims.height / 2);
+  ctx.scale(flipHorizontal ? -1 : 1, flipVertical ? -1 : 1);
+  ctx.rotate((norm * Math.PI) / 180);
+  ctx.drawImage(source, -source.width / 2, -source.height / 2);
+  ctx.restore();
+
+  return orientedCanvas;
 }
 
 function toBlobFromUint8Array(bytes: Uint8Array, mimeType: string): Blob {
@@ -436,8 +551,26 @@ export async function convertImageFile(
   const notes: string[] = [];
   if (decoded.note) notes.push(decoded.note);
 
+  const orientedCanvas = applyOrientationToCanvas(
+    decoded.canvas,
+    options.rotation ?? 0,
+    Boolean(options.flipHorizontal),
+    Boolean(options.flipVertical)
+  );
+  if (orientedCanvas !== decoded.canvas) {
+    decoded.canvas.width = 0;
+    decoded.canvas.height = 0;
+  }
+
   const meta = getImageFormatMeta(options.outputFormat);
-  let targetDims = computeTargetDimensions(decoded.width, decoded.height, options);
+  const plan = computeImageOutputPlan(decoded.width, decoded.height, options);
+  let targetDims = { width: plan.width, height: plan.height };
+
+  if (plan.clampedCrop) {
+    notes.push(
+      `Requested crop exceeded image size (${plan.orientedWidth}×${plan.orientedHeight}); cropped to ${plan.width}×${plan.height}.`
+    );
+  }
 
   // ICO specification caps individual entries at 256x256 pixels
   if (options.outputFormat === 'ico') {
@@ -447,12 +580,12 @@ export async function convertImageFile(
       width: Math.max(1, Math.round(targetDims.width * scale)),
       height: Math.max(1, Math.round(targetDims.height * scale)),
     };
-    if (decoded.width > icoMax || decoded.height > icoMax) {
+    if (plan.width > icoMax || plan.height > icoMax) {
       notes.push(`Scaled to ${targetDims.width}×${targetDims.height} to fit the ICO specification (max ${icoMax}px).`);
     }
   }
 
-  // Draw resized source onto clean target canvas
+  // Draw oriented + cropped/resized source onto clean target canvas
   const outCanvas = document.createElement('canvas');
   outCanvas.width = targetDims.width;
   outCanvas.height = targetDims.height;
@@ -478,7 +611,17 @@ export async function convertImageFile(
       ctx.clearRect(0, 0, targetDims.width, targetDims.height);
     }
 
-    ctx.drawImage(decoded.canvas, 0, 0, targetDims.width, targetDims.height);
+    ctx.drawImage(
+      orientedCanvas,
+      plan.sx,
+      plan.sy,
+      plan.sw,
+      plan.sh,
+      0,
+      0,
+      targetDims.width,
+      targetDims.height
+    );
     onProgress?.(60);
 
     const qualityDecimal = Math.max(0.1, Math.min(1, options.quality / 100));
@@ -542,6 +685,8 @@ export async function convertImageFile(
   } finally {
     outCanvas.width = 0;
     outCanvas.height = 0;
+    orientedCanvas.width = 0;
+    orientedCanvas.height = 0;
     decoded.canvas.width = 0;
     decoded.canvas.height = 0;
   }
