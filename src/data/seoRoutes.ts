@@ -79,6 +79,16 @@ export const STATIC_ROUTES: StaticRouteSeo[] = [
     breadcrumbLabel: 'Archive Tools',
   },
   {
+    route: 'inspector',
+    path: '/inspector',
+    aliases: ['/inspect', '/file-inspector'],
+    title: 'File Inspector — Analyze Any File Locally | CONVERTLY',
+    description:
+      'Inspect file signatures, real MIME types, EXIF metadata, PDF properties, media streams, document structure, ZIP contents, and SHA-256 hashes privately in your browser.',
+    indexable: true,
+    breadcrumbLabel: 'File Inspector',
+  },
+  {
     route: 'privacy',
     path: '/privacy-policy',
     aliases: ['/privacy'],

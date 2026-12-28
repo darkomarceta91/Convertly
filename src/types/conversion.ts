@@ -6,6 +6,7 @@ export type RouteId =
   | 'audio'
   | 'video'
   | 'archives'
+  | 'inspector'
   | 'history'
   | 'settings'
   | 'privacy'

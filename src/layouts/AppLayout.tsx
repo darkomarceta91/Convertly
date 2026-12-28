@@ -10,6 +10,7 @@ import {
   Lock,
   Menu,
   Music,
+  ScanSearch,
   Settings,
   X,
 } from 'lucide-react';
@@ -41,6 +42,7 @@ const PRIMARY_NAV: NavItem[] = [
   { id: 'audio', label: 'Audio Converter', href: '/audio', icon: Music },
   { id: 'video', label: 'Video Converter', href: '/video', icon: Film },
   { id: 'archives', label: 'Archive Tools', href: '/archives', icon: Archive },
+  { id: 'inspector', label: 'File Inspector', href: '/inspector', icon: ScanSearch },
 ];
 
 const SECONDARY_NAV: NavItem[] = [
@@ -57,6 +59,7 @@ const ROUTE_TITLES: Record<RouteId, string> = {
   audio: 'Audio Converter',
   video: 'Video Converter',
   archives: 'Archive Tools',
+  inspector: 'File Inspector',
   history: 'Conversion History',
   settings: 'Settings',
   privacy: 'Privacy Policy',

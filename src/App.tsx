@@ -35,6 +35,9 @@ const PdfToolsPage = lazy(() =>
 const ArchiveToolsPage = lazy(() =>
   import('./pages/ArchiveToolsPage').then((m) => ({ default: m.ArchiveToolsPage }))
 );
+const FileInspectorPage = lazy(() =>
+  import('./pages/FileInspectorPage').then((m) => ({ default: m.FileInspectorPage }))
+);
 const ConversionLandingPage = lazy(() =>
   import('./pages/ConversionLandingPage').then((m) => ({ default: m.ConversionLandingPage }))
 );
@@ -275,6 +278,17 @@ export default function App() {
             launchIntent={effectiveIntent}
             onConsumeIntent={handleConsumeIntent}
             onAddHistory={addHistoryEntry}
+            onNotify={pushToast}
+            onFileDetected={handleFileDetected}
+          />
+        );
+
+      case 'inspector':
+        return (
+          <FileInspectorPage
+            launchIntent={effectiveIntent}
+            onConsumeIntent={handleConsumeIntent}
+            onNavigate={handleNavigate}
             onNotify={pushToast}
             onFileDetected={handleFileDetected}
           />
